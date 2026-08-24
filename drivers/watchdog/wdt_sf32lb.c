@@ -138,6 +138,12 @@ static int wdt_sf32lb_init(const struct device *dev)
 
 	ll_wdt_set_response_mode(config->wdt, LL_WDT_RESPONSE_RESET);
 
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+	if ((uintptr_t)config->wdt == IWDT_BASE) {
+		/*1st round timeout an wakeup soure, 2nd round timeout reset*/
+		ll_pmuc_enable_wakeup_source((PMUC_TypeDef *)config->pmuc, LL_PMUC_WKUP_IWDT);
+	}
+#else
 	ll_pmuc_enable_wakeup_source((PMUC_TypeDef *)config->pmuc, LL_PMUC_WKUP_WDT1);
 
 	if (config->reset_all) {
@@ -145,6 +151,7 @@ static int wdt_sf32lb_init(const struct device *dev)
 	} else {
 		ll_cfg_wdt1_reboot_clear((HPSYS_CFG_TypeDef *)config->cfg);
 	}
+#endif
 
 	return 0;
 }

@@ -7,6 +7,7 @@
 #define DT_DRV_COMPAT sifli_sf32lb_rcc_clk
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include <zephyr/arch/cpu.h>
@@ -14,8 +15,13 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/clock_control/sf32lb.h>
 #include <zephyr/dt-bindings/clock/sf32lb-clocks-common.h>
+#if defined(CONFIG_SOC_SERIES_SF32LB52X)
 #include <zephyr/dt-bindings/clock/sf32lb52x-clocks.h>
+#elif defined(CONFIG_SOC_SERIES_SF32LB57X)
+#include <zephyr/dt-bindings/clock/sf32lb57x-clocks.h>
+#endif
 #include <zephyr/kernel.h>
+#include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/toolchain.h>
 
@@ -79,6 +85,20 @@ enum sf32lb_usb_clk_idx {
 	DT_ENUM_IDX_OR(DT_DRV_INST(inst), sifli_mpi1_clk_src, SF32LB_MPI_CLK_IDX_PERI)
 #define SF32LB_MPI2_CLK_SRC_IDX(inst)                                                              \
 	DT_ENUM_IDX_OR(DT_DRV_INST(inst), sifli_mpi2_clk_src, SF32LB_MPI_CLK_IDX_PERI)
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+/* Enum values match HPSYS_RCC.CSR.SEL_LCDC[17:16]. */
+enum sf32lb57_lcdc_clk_idx {
+	SF32LB57_LCDC_CLK_IDX_SYSCLK = 0,
+	SF32LB57_LCDC_CLK_IDX_DLL2 = 1,
+	SF32LB57_LCDC_CLK_IDX_HRC48 = 2,
+	SF32LB57_LCDC_CLK_IDX_AUDPLL = 3,
+};
+
+#define SF32LB_MPI3_CLK_SRC_VALUE(inst)                                                            \
+	DT_ENUM_IDX_OR(DT_DRV_INST(inst), sifli_mpi3_clk_src, SF32LB_MPI_CLK_IDX_PERI)
+#define SF32LB_LCDC_CLK_SRC_VALUE(inst)                                                            \
+	DT_ENUM_IDX_OR(DT_DRV_INST(inst), sifli_lcdc_clk_src, SF32LB57_LCDC_CLK_IDX_SYSCLK)
+#endif
 #define SF32LB_USB_CLK_SRC_IDX(inst)                                                               \
 	DT_ENUM_IDX_OR(DT_DRV_INST(inst), sifli_usb_clk_src, SF32LB_USB_CLK_IDX_SYSCLK)
 #define SF32LB_SYS_CLK_SRC_VALUE(inst)  SF32LB_SYS_CLK_SRC_IDX(inst)
@@ -130,6 +150,10 @@ struct clock_control_sf32lb_rcc_config {
 	uint8_t peri_clk_src;
 	uint8_t mpi1_clk_src;
 	uint8_t mpi2_clk_src;
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+	uint8_t mpi3_clk_src;
+	uint8_t lcdc_clk_src;
+#endif
 	uint8_t usb_clk_src;
 	uint8_t usb_div;
 	uint32_t peri_clk_freq;
@@ -155,6 +179,12 @@ static inline void configure_dll(HPSYS_RCC_TypeDef *rcc, uint32_t freq, uint32_t
 
 static bool sf32lb_rcc_needs_hxt48(const struct clock_control_sf32lb_rcc_config *config)
 {
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+	if (config->lcdc_clk_src == SF32LB57_LCDC_CLK_IDX_AUDPLL) {
+		return true;
+	}
+#endif
+
 	return (config->sys_clk_src == SF32LB_SYS_CLK_IDX_HXT48) ||
 	       (config->peri_clk_src == SF32LB_PERI_CLK_IDX_HXT48) || (config->dll1_freq != 0U) ||
 	       (config->dll2_freq != 0U);
@@ -235,7 +265,7 @@ static int clock_control_sf32lb_rcc_on(const struct device *dev, clock_control_s
 	uint16_t id = *(uint16_t *)sys;
 	uint32_t offset = FIELD_GET(SF32LB_CLOCK_OFFSET_MSK, id);
 	uint32_t mask = BIT(FIELD_GET(SF32LB_CLOCK_BIT_MSK, id));
-	uint32_t group = (offset - SF32LB52X_RCC_ENR1) / 4U;
+	uint32_t group = (offset - offsetof(HPSYS_RCC_TypeDef, ENR1)) / sizeof(rcc->ENR1);
 
 	ll_rcc_enable_clock(rcc, group, mask);
 
@@ -249,13 +279,14 @@ static int clock_control_sf32lb_rcc_off(const struct device *dev, clock_control_
 	uint16_t id = *(uint16_t *)sys;
 	uint32_t offset = FIELD_GET(SF32LB_CLOCK_OFFSET_MSK, id);
 	uint32_t mask = BIT(FIELD_GET(SF32LB_CLOCK_BIT_MSK, id));
-	uint32_t group = (offset - SF32LB52X_RCC_ENR1) / 4U;
+	uint32_t group = (offset - offsetof(HPSYS_RCC_TypeDef, ENR1)) / sizeof(rcc->ENR1);
 
 	ll_rcc_disable_clock(rcc, group, mask);
 
 	return 0;
 }
 
+#if defined(CONFIG_SOC_SERIES_SF32LB52X)
 int clock_control_sf32lb_rcc_get_rate(const struct device *dev, clock_control_subsys_t sys,
 				      uint32_t *rate)
 {
@@ -325,6 +356,118 @@ int clock_control_sf32lb_rcc_get_rate(const struct device *dev, clock_control_su
 
 	return -ENOTSUP;
 }
+#endif
+
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+static uint32_t sf32lb57_get_lcdc_clk(const struct clock_control_sf32lb_rcc_config *config)
+{
+	switch (config->lcdc_clk_src) {
+	case SF32LB57_LCDC_CLK_IDX_SYSCLK:
+		return sf32lb_get_sys_clk(config);
+	case SF32LB57_LCDC_CLK_IDX_DLL2:
+		return config->dll2_freq;
+	case SF32LB57_LCDC_CLK_IDX_HRC48:
+		return config->hrc48_freq;
+	case SF32LB57_LCDC_CLK_IDX_AUDPLL:
+		/* Temporarily assume a 48 MHz audio PLL rate for LCDC. */
+		return 48000000U;
+	default:
+		return 0U;
+	}
+}
+
+static uint32_t sf32lb57_get_audio_clk(void)
+{
+	/* Temporarily report a fixed audio clock rate. */
+	return 48000000U;
+}
+
+int clock_control_sf32lb_rcc_get_rate(const struct device *dev, clock_control_subsys_t sys,
+				      uint32_t *rate)
+{
+	const struct clock_control_sf32lb_rcc_config *config = dev->config;
+	uint16_t id = *(uint16_t *)sys;
+	uint32_t freq;
+
+	switch (id) {
+	case SF32LB57X_CLOCK_DMAC1:
+	case SF32LB57X_CLOCK_EPIC:
+	case SF32LB57X_CLOCK_EZIP1:
+	case SF32LB57X_CLOCK_JPEGD:
+	case SF32LB57X_CLOCK_DCMI:
+	case SF32LB57X_CLOCK_AES:
+	case SF32LB57X_CLOCK_SDMMC1:
+	case SF32LB57X_CLOCK_SDMMC2:
+	case SF32LB57X_CLOCK_CRC1:
+	case SF32LB57X_CLOCK_PTM1:
+	case SF32LB57X_CLOCK_SECU1:
+		freq = sf32lb_get_hclk(config);
+		break;
+	case SF32LB57X_CLOCK_MAILBOX1:
+	case SF32LB57X_CLOCK_PINMUX1:
+	case SF32LB57X_CLOCK_SYSCFG1:
+	case SF32LB57X_CLOCK_GPIO1:
+	case SF32LB57X_CLOCK_TRNG:
+	case SF32LB57X_CLOCK_EFUSEC:
+	case SF32LB57X_CLOCK_TSEN:
+	case SF32LB57X_CLOCK_ATIM1:
+	case SF32LB57X_CLOCK_ATIM2:
+	case SF32LB57X_CLOCK_GPTIM1:
+	case SF32LB57X_CLOCK_BTIM1:
+		/* GPIO1 uses PCLK1 in active mode. PINMUX1 and SYSCFG1 are APB1 clients. */
+		freq = sf32lb_get_pclk1(config);
+		break;
+	case SF32LB57X_CLOCK_I2C1:
+	case SF32LB57X_CLOCK_I2C2:
+	case SF32LB57X_CLOCK_I2C3:
+	case SF32LB57X_CLOCK_I2C4:
+	case SF32LB57X_CLOCK_SPI1:
+	case SF32LB57X_CLOCK_SPI2:
+	case SF32LB57X_CLOCK_USART2:
+	case SF32LB57X_CLOCK_USART3:
+	case SF32LB57X_CLOCK_CAN1:
+	case SF32LB57X_CLOCK_CAN2:
+	case SF32LB57X_CLOCK_GPTIM2:
+	case SF32LB57X_CLOCK_BTIM2:
+	case SF32LB57X_CLOCK_PWM1:
+	case SF32LB57X_CLOCK_GPADC:
+		freq = sf32lb_get_clk_peri(config);
+		break;
+	case SF32LB57X_CLOCK_MPI1:
+		freq = sf32lb_get_mpi_clk(config, config->mpi1_clk_src);
+		break;
+	case SF32LB57X_CLOCK_MPI2:
+		freq = sf32lb_get_mpi_clk(config, config->mpi2_clk_src);
+		break;
+	case SF32LB57X_CLOCK_MPI3:
+		freq = sf32lb_get_mpi_clk(config, config->mpi3_clk_src);
+		break;
+	case SF32LB57X_CLOCK_LCDC1:
+		freq = sf32lb57_get_lcdc_clk(config);
+		break;
+	case SF32LB57X_CLOCK_USBC:
+		freq = sf32lb_get_usb_clk(config);
+		break;
+	case SF32LB57X_CLOCK_I2S1:
+	case SF32LB57X_CLOCK_I2S2:
+	case SF32LB57X_CLOCK_AUDPRC:
+	case SF32LB57X_CLOCK_AUDCODEC:
+	case SF32LB57X_CLOCK_PDM1:
+	case SF32LB57X_CLOCK_PDM2:
+		freq = sf32lb57_get_audio_clk();
+		break;
+	default:
+		return -ENOTSUP;
+	}
+
+	if (freq == 0U) {
+		return -EAGAIN;
+	}
+
+	*rate = freq;
+	return 0;
+}
+#endif
 
 static enum clock_control_status clock_control_sf32lb_rcc_get_status(const struct device *dev,
 								     clock_control_subsys_t sys)
@@ -334,7 +477,11 @@ static enum clock_control_status clock_control_sf32lb_rcc_get_status(const struc
 	uint16_t id = *(uint16_t *)sys;
 	uint32_t offset = FIELD_GET(SF32LB_CLOCK_OFFSET_MSK, id);
 	uint32_t mask = BIT(FIELD_GET(SF32LB_CLOCK_BIT_MSK, id));
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+	uint32_t group = (offset - SF32LB57X_RCC_ENR1) / 4U;
+#else
 	uint32_t group = (offset - SF32LB52X_RCC_ENR1) / 4U;
+#endif
 
 	if (ll_rcc_is_clock_enabled(rcc, group, mask) != 0U) {
 		return CLOCK_CONTROL_STATUS_ON;
@@ -369,9 +516,14 @@ static int clock_control_sf32lb_rcc_init(const struct device *dev)
 	}
 
 	if (config->dll1_freq != 0U || config->dll2_freq != 0U) {
-		/* Enable HXT48 DLL buffer and CAU2 HPBG rail before DLL config */
+		/* Enable HXT48 DLL buffer and  HPBG rail before DLL config */
 		ll_pmuc_hxt48_enable_dll_buf((PMUC_TypeDef *)config->pmuc);
+#if defined(CONFIG_SOC_SERIES_SF32LB52X)
 		ll_cfg_hpbg_enable((HPSYS_CFG_TypeDef *)config->cfg);
+#endif
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+		ll_cfg_anau_bandgap_enable((HPSYS_CFG_TypeDef *)config->cfg);
+#endif
 
 		/* Switch sys/peri clock to HXT48 before DLL configuration */
 		ll_rcc_set_sys_clock_source(rcc, LL_RCC_SYS_CLKSRC_HXT48);
@@ -396,6 +548,10 @@ static int clock_control_sf32lb_rcc_init(const struct device *dev)
 	ll_rcc_set_peri_clock_source(rcc, config->peri_clk_src);
 	ll_rcc_set_mpi1_clock_source(rcc, config->mpi1_clk_src);
 	ll_rcc_set_mpi2_clock_source(rcc, config->mpi2_clk_src);
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+	ll_rcc_set_mpi3_clock_source(rcc, config->mpi3_clk_src);
+	ll_rcc_set_lcdc_clock_source(rcc, config->lcdc_clk_src);
+#endif
 	ll_rcc_set_usb_clock_source(rcc, config->usb_clk_src);
 
 	/* configure USB divider */
@@ -446,6 +602,27 @@ BUILD_ASSERT(!SF32LB_MPI2_CLK_REQUIRES_DLL2(0) || DT_NODE_HAS_STATUS(DT_INST_CHI
 BUILD_ASSERT(!SF32LB_MPI2_CLK_REQUIRES_DLL1(0) || DT_NODE_HAS_STATUS(DT_INST_CHILD(0, dll1), okay),
 	     "MPI2 clock selection requires the dll1 node to be enabled when set to DLL1");
 
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+BUILD_ASSERT(SF32LB_MPI3_CLK_SRC_VALUE(0) != SF32LB_MPI_CLK_IDX_DLL1 ||
+		     DT_NODE_HAS_STATUS(DT_INST_CHILD(0, dll1), okay),
+	     "MPI3 clock selection requires the dll1 node to be enabled when set to DLL1");
+BUILD_ASSERT(SF32LB_MPI3_CLK_SRC_VALUE(0) != SF32LB_MPI_CLK_IDX_DLL2 ||
+		     DT_NODE_HAS_STATUS(DT_INST_CHILD(0, dll2), okay),
+	     "MPI3 clock selection requires the dll2 node to be enabled when set to DLL2");
+BUILD_ASSERT(SF32LB_LCDC_CLK_SRC_VALUE(0) != SF32LB57_LCDC_CLK_IDX_DLL2 ||
+		     DT_NODE_HAS_STATUS(DT_INST_CHILD(0, dll2), okay),
+	     "LCDC clock selection requires the dll2 node to be enabled when set to DLL2");
+BUILD_ASSERT(SF32LB_LCDC_CLK_SRC_VALUE(0) != SF32LB57_LCDC_CLK_IDX_AUDPLL ||
+		     DT_NODE_HAS_STATUS(DT_INST_CLOCKS_CTLR_BY_NAME(0, hxt48), okay),
+	     "LCDC clock selection requires HXT48 to be enabled when set to AUDPLL");
+#elif defined(CONFIG_SOC_SERIES_SF32LB52X)
+/* Keep 57x defaults in the driver so these checks only see explicit DT properties. */
+BUILD_ASSERT(!DT_INST_NODE_HAS_PROP(0, sifli_mpi3_clk_src),
+	     "sifli,mpi3-clk-src is not supported on SF32LB52x");
+BUILD_ASSERT(!DT_INST_NODE_HAS_PROP(0, sifli_lcdc_clk_src),
+	     "sifli,lcdc-clk-src is not supported on SF32LB52x");
+#endif
+
 BUILD_ASSERT(IN_RANGE(SF32LB_USB_DIV_VALUE(0), 1, 7),
 	     "USB clock divider must be in the range [1, 7]");
 
@@ -464,6 +641,10 @@ static const struct clock_control_sf32lb_rcc_config config = {
 	.peri_clk_src = SF32LB_PERI_CLK_SRC_VALUE(0),
 	.mpi1_clk_src = SF32LB_MPI1_CLK_SRC_VALUE(0),
 	.mpi2_clk_src = SF32LB_MPI2_CLK_SRC_VALUE(0),
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+	.mpi3_clk_src = SF32LB_MPI3_CLK_SRC_VALUE(0),
+	.lcdc_clk_src = SF32LB_LCDC_CLK_SRC_VALUE(0),
+#endif
 	.usb_clk_src = SF32LB_USB_CLK_SRC_VALUE(0),
 	.usb_div = SF32LB_USB_DIV_VALUE(0),
 	.peri_clk_freq = SF32LB_PERI_CLK_FREQ(0),

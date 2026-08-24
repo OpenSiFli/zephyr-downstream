@@ -13,7 +13,7 @@ properties:
     required: true
 
   interrupts:
-    required: true
+    description: Interrupt line, if routed to the interrupt controller.
 
   sifli,pmuc:
     required: true

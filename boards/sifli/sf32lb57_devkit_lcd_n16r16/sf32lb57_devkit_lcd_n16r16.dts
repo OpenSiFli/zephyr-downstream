@@ -1,0 +1,261 @@
+/*
+ * Copyright (c) 2025 Core Devices LLC
+ * Copyright (c) 2025 SiFli Technologies(Nanjing) Co., Ltd
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/dts-v1/;
+
+#include <sifli/sf32lb57x.dtsi>
+#include <sifli/sf32lb57x-ram012.dtsi>
+#include <zephyr/dt-bindings/dma/sf32lb57x-dma.h>
+#include <zephyr/dt-bindings/gpio/gpio.h>
+#include <zephyr/dt-bindings/i2c/i2c.h>
+#include <zephyr/dt-bindings/input/input-event-codes.h>
+
+#include "sf32lb57_devkit_lcd_n16r16-pinctrl.dtsi"
+
+/ {
+	model = "SiFli SF32LB57-DevKit-LCD-N16R16";
+	compatible = "sifli,sf32lb57-devkit-lcd-n16r16";
+
+	chosen {
+		zephyr,flash = &py25q129ha;
+		zephyr,flash-controller = &mpi2;
+		zephyr,code-partition = &code;
+		zephyr,console = &usart1;
+		zephyr,shell-uart = &usart1;
+		zephyr,crc = &crc;
+		zephyr,entropy = &trng;
+		zephyr,bt-hci = &mailbox;
+	};
+
+	/*
+	 * KEY-1..KEY-3 are a resistor divider ladder on GPADC channel 6 (PA34).
+	 * When released the pin is pulled up to 3.3 V through R1; pressing a key
+	 * brings it down to the thresholds below.
+	 */
+	buttons {
+		compatible = "adc-keys";
+		io-channels = <&gpadc 6>;
+		keyup-threshold-mv = <3300>;
+
+		key1: key1 {
+			press-thresholds-mv = <2973>;
+			zephyr,code = <INPUT_KEY_1>;
+		};
+
+		key2: key2 {
+			press-thresholds-mv = <2578>;
+			zephyr,code = <INPUT_KEY_2>;
+		};
+
+		key3: key3 {
+			press-thresholds-mv = <2185>;
+			zephyr,code = <INPUT_KEY_3>;
+		};
+	};
+
+	/*
+	 * PA26 is not a LED on this board: it is the DPI_G6 line of the RGB
+	 * panel connector. It is used as a placeholder led0 so the generic
+	 * blinky-style samples and the LED API can be exercised while the DPI
+	 * display driver is still missing. The real LED1..LED3 (red/green/blue)
+	 * hang off AW9523B P1_1..P1_3 and are not described here.
+	 */
+	leds {
+		compatible = "gpio-leds";
+
+		led0: led0 {
+			label = "LED0";
+			gpios = <&gpioa_00_31 26 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	aliases {
+		codec0 = &audcodec;
+		led0 = &led0;
+		sw0 = &key1;
+		sw1 = &key2;
+		sw2 = &key3;
+		rtc = &rtc;
+		watchdog0 = &iwdt;
+	};
+
+	/* 16 MB OPI PSRAM stacked in the SF32LB57-MOD-WD module (N16R16). */
+	psram: psram@60000000 {
+		compatible = "zephyr,memory-region";
+		reg = <0x60000000 DT_SIZE_M(16)>;
+		zephyr,memory-region = "PSRAM";
+		zephyr,memory-attr = <(DT_MEM_ARM(ATTR_MPU_RAM))>;
+	};
+};
+
+&cpu0 {
+	clock-frequency = <DT_FREQ_M(120)>;
+};
+
+&hxt48 {
+	status = "okay";
+};
+
+/* This board has no external 32.768 kHz crystal. */
+&lxt32 {
+	status = "disabled";
+};
+
+&rcc_clk {
+	status = "okay";
+
+	sifli,hdiv = <1>;
+	sifli,pdiv1 = <1>;
+	sifli,pdiv2 = <6>;
+	sifli,sys-clk-src = "dll1";
+	sifli,mpi1-clk-src = "dll2";
+
+	dll1 {
+		status = "okay";
+		clock-frequency = <DT_FREQ_M(120)>;
+	};
+
+	dll2 {
+		status = "okay";
+		clock-frequency = <DT_FREQ_M(144)>;
+	};
+};
+
+&rcc_rst {
+	status = "okay";
+};
+
+&gpioa_00_31 {
+	status = "okay";
+};
+
+&gpioa_32_57 {
+	status = "okay";
+};
+
+&dmac {
+	status = "okay";
+};
+
+&ldo1_1v8 {
+	regulator-boot-on;
+	status = "okay";
+};
+
+&mpi1 {
+	compatible = "sifli,sf32lb-mpi-opi-psram";
+	reg = <0x50041000 0x1000>, <0x60000000 DT_SIZE_M(16)>;
+	reg-names = "ctrl", "psram";
+	pinctrl-0 = <&mpi1_default>;
+	pinctrl-names = "default";
+	power-supply = <&ldo1_1v8>;
+	status = "disabled";
+};
+
+&mpi2 {
+	compatible = "sifli,sf32lb-mpi-qspi-nor";
+	dmas = <&dmac 0 SF32LB57X_DMA_REQ_MPI2 SF32LB_DMA_PL_MEDIUM>;
+	sifli,psclr = <0>;
+	sifli,lines = <4>;
+	status = "okay";
+
+	py25q129ha: flash@0 {
+		compatible = "puya,py25q129ha", "jedec,qspi-nor";
+		reg = <0x0>;
+		size = <DT_SIZE_M(128)>;
+		quad-enable-requirements = "S2B1v4";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		py25q129ha_memory: py25q128ha@12000000 {
+			compatible = "soc-nv-flash";
+			#address-cells = <1>;
+			#size-cells = <1>;
+			reg = <0x12000000 DT_SIZE_M(16)>;
+			ranges = <0x0 0x12000000 DT_SIZE_M(16)>;
+
+			partitions {
+				#address-cells = <1>;
+				#size-cells = <1>;
+				ranges;
+
+				ptable: partition@0 {
+					compatible = "zephyr,mapped-partition";
+					label = "ptable";
+					reg = <0x0 DT_SIZE_K(64)>;
+				};
+
+				code: partition@10000 {
+					compatible = "zephyr,mapped-partition";
+					label = "code";
+					reg = <0x10000 DT_SIZE_K(16320)>;
+				};
+			};
+		};
+	};
+};
+
+&pinctrl {
+	status = "okay";
+};
+
+&usart1 {
+	status = "okay";
+	current-speed = <1000000>;
+	pinctrl-0 = <&usart1_default>;
+	pinctrl-names = "default";
+};
+
+&audcodec {
+	dmas = <&dmac 1 SF32LB57X_DMA_REQ_AUDAC_CH0 SF32LB_DMA_PL_HIGH>,
+			  <&dmac 4 SF32LB57X_DMA_REQ_AUDADC_CH0 SF32LB_DMA_PL_HIGH>;
+	dma-names = "tx", "rx";
+	pa-power-gpios = <&gpioa_00_31 10 GPIO_ACTIVE_HIGH>;
+	status = "disabled";
+};
+
+&iwdt {
+	status = "okay";
+};
+
+&rtc {
+	status = "okay";
+};
+
+&crc {
+	status = "okay";
+};
+
+&crypto {
+	status = "okay";
+};
+
+temp_sensor: &tsen {
+	status = "okay";
+};
+
+&trng {
+	status = "okay";
+};
+
+&mailbox {
+	status = "okay";
+};
+
+/*
+ * The KEY-1..KEY-3 ladder is the only user input on this board; there is no
+ * Zephyr driver for the DPI panel, the SDIO TF card or the DCMI camera yet,
+ * so those peripherals are left out of the devicetree.
+ */
+&gpadc {
+	status = "okay";
+	pinctrl-0 = <&gpadc_default>;
+	pinctrl-names = "default";
+};
+
+&efuse {
+	status = "okay";
+};
