@@ -1,0 +1,34 @@
+# Copyright (c) 2025 Core Devices LLC
+# SPDX-License-Identifier: Apache-2.0
+
+identifier: sf32lb57_devkit_lcd_n16r16
+name: SF32LB57-DevKit-LCD-N16R16
+type: mcu
+arch: arm
+ram: 512
+flash: 16320
+toolchain:
+  - zephyr
+supported:
+  - adc
+  - audio
+  - bluetooth
+  - clock_control
+  - crc
+  - crypto
+  - dma
+  - entropy
+  - flash
+  - gpio
+  - i2c
+  - input
+  - memc
+  - otp
+  - pinctrl
+  - regulator
+  - reset
+  - rtc
+  - spi
+  - uart
+  - watchdog
+vendor: sifli

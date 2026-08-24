@@ -1,0 +1,99 @@
+/*
+ * Copyright (c) 2025 Core Devices LLC
+ * Copyright (c) 2026 SiFli Technologies(Nanjing) Co., Ltd
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * SF32LB57-DevKit-LCD-N16R16 pin assignments, taken from schematic
+ * SF32LB57-DevKit-LCD_SCH_V1 (2026-10-08).
+ *
+ * USART1, I2C1 and the GPADC button ladder use the PA pin matrix. MPI1 (OPI
+ * PSRAM) uses dedicated function pins.
+ */
+
+#include <zephyr/dt-bindings/pinctrl/sf32lb57x-pinctrl.h>
+
+&pinctrl {
+	usart1_default: usart1_default {
+		group1 {
+			pinmux = <PA19_USART1_TXD>;
+		};
+
+		group2 {
+			pinmux = <PA18_USART1_RXD>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	/*
+	 * I2C1 is shared by the touch panel, the AW9523B IO expander and the
+	 * DVP camera connector. On this board SCL is PA22 and SDA is PA23,
+	 * routed through the pin matrix.
+	 */
+	i2c1_default: i2c1_default {
+		group1 {
+			pinmux = <PA46_I2C1_SCL>, <PA45_I2C1_SDA>;
+			input-enable;
+		};
+	};
+
+	spi1_default: spi1_default {
+		group1 {
+			pinmux = <PA24_SPI1_DIO>, <PA28_SPI1_CLK>, <PA29_SPI1_CS>;
+			input-enable;
+			input-schmitt-enable;
+		};
+
+		group2 {
+			pinmux = <PA25_SPI1_DI>;
+			input-enable;
+			input-schmitt-enable;
+			bias-pull-down;
+		};
+	};
+
+	lcdc_qspi_default: lcdc_qspi_default {
+		group1 {
+			pinmux = <PA02_LCDC1_SPI_TE>,
+				 <PA03_LCDC1_SPI_CS>,
+				 <PA04_LCDC1_SPI_CLK>,
+				 <PA05_LCDC1_SPI_DIO0>,
+				 <PA06_LCDC1_SPI_DIO1>,
+				 <PA07_LCDC1_SPI_DIO2>,
+				 <PA08_LCDC1_SPI_DIO3>;
+			input-enable;
+		};
+	};
+
+	/* PA34 is GPADC channel 6, the KEY-1..KEY-3 resistor divider input. */
+	gpadc_default: gpadc_default {
+		group1 {
+			pinmux = <PA34_GPADC_CH6>;
+		};
+	};
+
+	/* MPI1 OPI PSRAM pinmux configuration (SDK pinmap mode 1: DM/CLKB/DQS) */
+	mpi1_default: mpi1_default {
+		group1 {
+			pinmux = <SA01_MPI1_PSRAM_DIO0>, <SA02_MPI1_PSRAM_DIO1>,
+				 <SA03_MPI1_PSRAM_DIO2>, <SA04_MPI1_PSRAM_DIO3>,
+				 <SA08_MPI1_PSRAM_DIO4>, <SA09_MPI1_PSRAM_DIO5>,
+				 <SA10_MPI1_PSRAM_DIO6>, <SA11_MPI1_PSRAM_DIO7>,
+				 <SA12_MPI1_PSRAM_DQS>, <SA00_MPI1_PSRAM_DM>;
+			bias-pull-down;
+			input-enable;
+			input-schmitt-enable;
+			slew-rate = <1>;
+		};
+
+		group2 {
+			pinmux = <SA07_MPI1_PSRAM_CLK>, <SA06_MPI1_PSRAM_CLKB>,
+				 <SA05_MPI1_PSRAM_CS>;
+			input-enable;
+			input-schmitt-enable;
+			slew-rate = <1>;
+		};
+	};
+};

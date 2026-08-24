@@ -105,6 +105,26 @@ properties:
       requires the corresponding DLL child node to be enabled. Defaults to
       ``peri`` if not provided (reset default).
 
+  sifli,mpi3-clk-src:
+    type: string
+    enum: ["peri", "dll1", "dll2"]
+    description: |
+      Source used for the MPI3 clock tree on SF32LB57x only. Do not specify this
+      property on SF32LB52x. Selecting ``dll1`` or ``dll2`` requires the
+      corresponding DLL child node to be enabled. If omitted, the driver
+      selects ``peri`` (``clk_peri_hpsys``) on SF32LB57x.
+
+  sifli,lcdc-clk-src:
+    type: string
+    enum: ["sysclk", "dll2", "hrc48", "audpll"]
+    description: |
+      Source used for the LCDC functional clock on SF32LB57x only. Do not
+      specify this property on SF32LB52x. If omitted, the driver selects
+      ``sysclk`` (``clk_hpsys`` before the HCLK divider) on SF32LB57x. Selecting
+      ``dll2`` requires the DLL2 child node to be enabled. Selecting ``audpll``
+      requires HXT48 to be enabled and the audio PLL to be configured and ready
+      before using the LCDC.
+
   sifli,usb-clk-src:
     type: string
     enum: ["sysclk", "dll2"]

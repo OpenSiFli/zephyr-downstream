@@ -55,13 +55,22 @@ struct sf32lb_pmuc_clk_config {
 static void sf32lb_pmuc_select_lpclk(const struct sf32lb_pmuc_clk_config *config)
 {
 	PMUC_TypeDef *pmuc = (PMUC_TypeDef *)config->base;
+
+#if defined(CONFIG_SOC_SERIES_SF32LB52X)
 	uint32_t lpclk = LL_PMUC_LPCLK_LRC10;
 
 	if (config->clkwdt_src == SF32LB_CLKWDT_SRC_LRC32) {
 		lpclk = LL_PMUC_LPCLK_LRC32;
 	}
-
 	ll_pmuc_select_lpclk(pmuc, lpclk);
+#elif defined(CONFIG_SOC_SERIES_SF32LB57X)
+	uint32_t lpclk = LL_PMUC_WDT_LRC10;
+
+	if (config->clkwdt_src == SF32LB_CLKWDT_SRC_LRC32) {
+		lpclk = LL_PMUC_WDT_LXT32;
+	}
+	ll_pmuc_set_sel_wdt(pmuc, lpclk);
+#endif
 }
 
 static int sf32lb_pmuc_lxt32_on(const struct sf32lb_pmuc_clk_config *config)
