@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 identifier: sf32lb52_nano_n16r16
-name: SF32LB52-Nano_N16R16
+name: SF32LB52-Nano-N16R16
 type: mcu
 arch: arm
 ram: 512
