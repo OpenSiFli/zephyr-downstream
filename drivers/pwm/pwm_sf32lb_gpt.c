@@ -82,7 +82,7 @@ static int pwm_sf32lb_set_cycles(const struct device *dev, uint32_t channel, uin
 
 	if (pulse_cycles > period_cycles) {
 		LOG_ERR("PWM pulse exceeds period: %u > %u", pulse_cycles, period_cycles);
-		return -ENOTSUP;
+		return -EINVAL;
 	}
 
 	if (period_cycles == 0U) {
@@ -96,9 +96,27 @@ static int pwm_sf32lb_set_cycles(const struct device *dev, uint32_t channel, uin
 				      (flags & PWM_POLARITY_INVERTED) ? 1U : 0U);
 
 	ll_gptim_set_auto_reload(tim, (uint16_t)(period_cycles - 1U));
-	ll_gptim_set_compare(tim, channel + 1U, (uint16_t)pulse_cycles);
 
-	ll_gptim_set_output_compare_mode(tim, channel + 1U, LL_GPTIM_OC_MODE_PWM1);
+	/*
+	 * The API requires a *constant* level for 0 % and 100 % duty. Hunting
+	 * those two levels with a compare value (CCR = 0 / CCR = ARR + 1) keeps
+	 * the channel driven by the OCxREF compare edge, which produces a
+	 * residual edge in the period and cannot express 100 % at all once
+	 * ARR = 0xffff. Use the dedicated forced output modes instead: they set
+	 * OCxREF statically, and because OCxREF is ahead of the CCxP inversion
+	 * the same mode yields the inactive/active level for both polarities.
+	 */
+	if (pulse_cycles == 0U) {
+		ll_gptim_set_output_compare_mode(tim, channel + 1U,
+						 LL_GPTIM_OC_MODE_FORCE_INACTIVE);
+	} else if (pulse_cycles == period_cycles) {
+		ll_gptim_set_output_compare_mode(tim, channel + 1U,
+						 LL_GPTIM_OC_MODE_FORCE_ACTIVE);
+	} else {
+		ll_gptim_set_compare(tim, channel + 1U, (uint16_t)pulse_cycles);
+		ll_gptim_set_output_compare_mode(tim, channel + 1U, LL_GPTIM_OC_MODE_PWM1);
+	}
+
 	ll_gptim_set_output_compare_preload(tim, channel + 1U, 1U);
 
 	/*

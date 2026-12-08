@@ -64,12 +64,14 @@ static void gpio_sf32lb_irq(const void *arg)
 		max = 32 - u32_count_leading_zeros(config->common.port_pin_mask);
 
 		val = ll_gpio_bank_get_irq_pending(bank);
+		ll_gpio_bank_clear_irq_pending(bank, val);
+		val = ll_gpio_bank_is_irq_enabled(bank, val);
+
 		for (uint8_t i = min; i < max; i++) {
 			if ((val & BIT(i)) != 0U) {
 				gpio_fire_callbacks(&data->callbacks, controllers[c], BIT(i));
 			}
 		}
-		ll_gpio_bank_clear_irq_pending(bank, val);
 	}
 }
 
