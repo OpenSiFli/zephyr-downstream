@@ -54,24 +54,6 @@
 		};
 	};
 
-	/* MPI1 SiP memory pinmux configuration */
-	mpi1_default: mpi1_default {
-		group1 {
-			pinmux = <SA07_MPI1_DIO0>, <SA02_MPI1_DIO1>;
-			bias-pull-down;
-			input-enable;
-			input-schmitt-enable;
-			slew-rate = <1>;
-		};
-
-		group2 {
-			pinmux = <SA10_MPI1_DIO3>, <SA09_MPI1_CLK>, <SA01_MPI1_CS>;
-			input-enable;
-			input-schmitt-enable;
-			slew-rate = <1>;
-		};
-	};
-
 	lxt32_default: lxt32_default {
 		group1 {
 			pinmux = <PA22_XTAL32K_XI>, <PA23_XTAL32K_XO>;

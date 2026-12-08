@@ -6,7 +6,7 @@
 
 /dts-v1/;
 
-#include <sifli/sf32lb52x.dtsi>
+#include <sifli/sf32lb52jud6.dtsi>
 #include <sifli/sf32lb52x-ram012.dtsi>
 #include <zephyr/dt-bindings/dma/sf32lb52x-dma.h>
 #include <zephyr/dt-bindings/gpio/gpio.h>
@@ -16,8 +16,8 @@
 #include "sf32lb52_nano_n16r16-pinctrl.dtsi"
 
 / {
-	model = "SiFli SF32LB52-Core-N16R16";
-	compatible = "sifli,sf32lb52_core_n16r16";
+	model = "SiFli SF32LB52-Nano-N16R16";
+	compatible = "sifli,sf32lb52-nano-n16r16";
 
 	chosen {
 		zephyr,flash = &py25q128ha;
@@ -131,14 +131,8 @@
 	status = "okay";
 };
 
+/* Controller, pinmux and SiP PSRAM topology come from sf32lb52jud6.dtsi */
 &mpi1 {
-	compatible = "sifli,sf32lb-mpi-opi-psram";
-	/* SF32LB52JUD6 has 16MB internal OPI PSRAM */
-	reg = <0x50041000 0x1000>, <0x60000000 DT_SIZE_M(16)>;
-	reg-names = "ctrl", "psram";
-	pinctrl-0 = <&mpi1_default>;
-	pinctrl-names = "default";
-	power-supply = <&ldo1_1v8>;
 	status = "okay";
 };
 

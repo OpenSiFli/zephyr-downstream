@@ -3,7 +3,7 @@
 
 board:
   name: sf32lb52_wlan_core_n16r16
-  full_name: SF32LB52-Wlan_Core-N16R16
+  full_name: SF32LB52-Wlan-Core-N16R16
   vendor: sifli
   socs:
     - name: sf32lb52jud6
