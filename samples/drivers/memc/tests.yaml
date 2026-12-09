@@ -41,3 +41,4 @@ tests:
     filter: dt_compat_enabled("sifli,sf32lb-mpi-opi-psram")
     integration_platforms:
       - sf32lb52_devkit_lcd
+      - sf32lb52_core_n16r16

@@ -28,7 +28,7 @@
 #include <bf0_hal.h>
 #include <ipc_queue.h>
 #include <ipc_hw.h>
-#include <bf0_mbox_common.h>
+#include <bf0_lcpu_init.h>
 
 LOG_MODULE_REGISTER(hci_sf32lb, CONFIG_BT_HCI_DRIVER_LOG_LEVEL);
 

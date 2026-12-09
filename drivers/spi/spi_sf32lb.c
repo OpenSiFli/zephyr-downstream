@@ -88,12 +88,6 @@ static inline void spi_sf32lb_clear_poll_flags(SPI_TypeDef *spi)
 	ll_spi_clear_flag_tint(spi);
 }
 
-static inline void spi_sf32lb_pulse_fifo_reset(SPI_TypeDef *spi)
-{
-	/* TSRE/RSRE are used here as FIFO reset pulses. */
-	ll_spi_pulse_fifo_reset(spi);
-}
-
 static bool spi_sf32lb_transfer_ongoing(struct spi_sf32lb_data *data)
 {
 	return spi_context_tx_on(&data->ctx) || spi_context_rx_on(&data->ctx);
@@ -486,14 +480,6 @@ static void spi_sf32lb_flush_rx_fifo(const struct device *dev)
 	}
 }
 
-static void spi_sf32lb_reset_fifos(const struct device *dev)
-{
-	const struct spi_sf32lb_config *cfg = dev->config;
-
-	/* Pulse both TX and RX FIFO reset bits to clear residual data */
-	spi_sf32lb_pulse_fifo_reset(spi_sf32lb_regs(cfg));
-}
-
 static int spi_sf32lb_wait_not_busy(const struct device *dev)
 {
 	const struct spi_sf32lb_config *cfg = dev->config;
@@ -614,7 +600,6 @@ static int spi_sf32lb_transceive_poll(const struct device *dev, const struct spi
 	ll_spi_disable(spi);
 	ll_spi_enable(spi);
 
-	spi_sf32lb_reset_fifos(dev);
 	spi_sf32lb_flush_rx_fifo(dev);
 	spi_sf32lb_clear_poll_flags(spi);
 	/* `dummy` is used to align TX and RX lengths, if dummy > 0, RX needs dummy reads */
