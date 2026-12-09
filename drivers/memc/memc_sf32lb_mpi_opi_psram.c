@@ -92,8 +92,7 @@ struct memc_sf32lb_mpi_opi_psram_data;
  * described here so that one driver can cover all of them.
  */
 struct sf32lb_psram_proto {
-	uint32_t ll_proto;    /* LL_MPI_PROTO_*                    */
-	uint8_t xlegacy;      /* DCR.XLEGACY (Xccela legacy)       */
+	uint8_t ll_proto;     /* LL_MPI_PROTO_*                    */
 	uint8_t dqs;          /* DCR.DQSE                          */
 	uint8_t imode;        /* CCR instruction phase mode        */
 	uint8_t admode;       /* CCR address phase mode            */
@@ -125,8 +124,10 @@ struct memc_sf32lb_mpi_opi_psram_config {
 struct memc_sf32lb_mpi_opi_psram_data {
 	uint8_t sck_delay;
 	uint8_t dqs_delay;
-	uint8_t rd_latency;
-	uint8_t wr_latency;
+	uint8_t rd_latency;     /* memory read latency               */
+	uint8_t wr_latency;     /* memory write latency              */
+	uint8_t reg_rd_latency; /* register read latency             */
+	uint8_t reg_wr_latency; /* register write latency            */
 };
 
 static void mpi_delay_us(uint32_t us)
@@ -159,7 +160,7 @@ static void mpi_qspi_init(const struct device *dev)
 	ll_mpi_set_ahb_alt_bytes(mpi, 0xFFU);
 }
 
-static int mpi_calibrate_delay(const struct device *dev)
+static int mpi_calibrate_delay(const struct device *dev, uint32_t freq)
 {
 	const struct memc_sf32lb_mpi_opi_psram_config *cfg = dev->config;
 	struct memc_sf32lb_mpi_opi_psram_data *data = dev->data;
@@ -204,6 +205,13 @@ static int mpi_calibrate_delay(const struct device *dev)
 	/* Calculate SCK and DQS delays (SF32LB52X specific) */
 	data->sck_delay = (uint8_t)(delay - 1);
 	data->dqs_delay = (uint8_t)(delay - 4);
+
+	/* solve bit flip */
+	if (freq <= 48000000) {
+		data->sck_delay = 0x20;
+		data->dqs_delay = 0x20;
+		return 0;
+	}
 
 	/* Restore prescaler to 1 */
 	ll_mpi_set_clock_div(mpi, 1U);
@@ -293,11 +301,13 @@ static int mpi_mr_write(const struct device *dev, uint8_t addr, uint8_t value)
 {
 	const struct memc_sf32lb_mpi_opi_psram_config *cfg = dev->config;
 	const struct sf32lb_psram_proto *proto = cfg->proto;
+	struct memc_sf32lb_mpi_opi_psram_data *data = dev->data;
 	MPI_TypeDef *mpi = cfg->mpi;
+	uint8_t wrcyc = data->reg_wr_latency;
 
-	/* Configure MR write command: write mode, protocol data phase, no dummy */
-	mpi_manual_cmd(mpi, true, proto->dmode, 0, CCR_MODE_NONE, 0, proto->adsize,
-		       proto->admode, proto->imode);
+	/* Configure MR write command: write mode, protocol data phase */
+	mpi_manual_cmd(mpi, true, proto->dmode, mpi_wr_dummy(proto->dummy_mode, wrcyc),
+		       CCR_MODE_NONE, 0, proto->adsize, proto->admode, proto->imode);
 
 	/* Set data length (2 bytes OPI / 4 bytes legacy) */
 	ll_mpi_set_data_length(mpi, LL_MPI_CS_1, proto->mr_wr_len);
@@ -317,7 +327,7 @@ static __maybe_unused uint8_t mpi_mr_read(const struct device *dev, uint8_t addr
 	const struct sf32lb_psram_proto *proto = cfg->proto;
 	struct memc_sf32lb_mpi_opi_psram_data *data = dev->data;
 	MPI_TypeDef *mpi = cfg->mpi;
-	uint8_t rdcyc = data->rd_latency;
+	uint8_t rdcyc = data->reg_rd_latency;
 
 	/* Configure MR read command: read mode, protocol data phase, dummy cycles */
 	mpi_manual_cmd(mpi, false, proto->dmode, mpi_rd_dummy(proto->dummy_mode, rdcyc),
@@ -353,8 +363,32 @@ static int mpi_csr_write(const struct device *dev, uint8_t idx, uint16_t value)
 	ll_mpi_set_data_length(mpi, LL_MPI_CS_1, 2U);
 	ll_mpi_write_data(mpi, (uint32_t)value);
 	ll_mpi_set_address(mpi, LL_MPI_CS_1, 0x10000U);
-	ll_mpi_set_command_byte(mpi, LL_MPI_CS_1, 0x60U);
+	ll_mpi_set_command_byte(mpi, LL_MPI_CS_1, proto->cmd.mr_write);
 	return mpi_wait_complete(mpi);
+}
+
+static __maybe_unused uint16_t mpi_csr_read(const struct device *dev, uint8_t idx)
+{
+	const struct memc_sf32lb_mpi_opi_psram_config *cfg = dev->config;
+	const struct sf32lb_psram_proto *proto = cfg->proto;
+	struct memc_sf32lb_mpi_opi_psram_data *data = dev->data;
+	MPI_TypeDef *mpi = cfg->mpi;
+	uint8_t rdcyc = data->reg_rd_latency;
+	/*
+	 * HyperBus CSR write: command 0x60, address 0x10000, alternate byte
+	 * carries the CSR index (one byte, octal phase).
+	 */
+	mpi_manual_cmd(mpi, false, proto->dmode, mpi_rd_dummy(proto->dummy_mode, rdcyc),
+		       CCR_MODE_OCT, CCR_ABSIZE_8, proto->adsize, proto->admode, proto->imode);
+
+	ll_mpi_set_alt_bytes(mpi, LL_MPI_CS_1, idx);
+	ll_mpi_set_data_length(mpi, LL_MPI_CS_1, 2U);
+	ll_mpi_set_address(mpi, LL_MPI_CS_1, 0x10000U);
+	ll_mpi_set_command_byte(mpi, LL_MPI_CS_1, proto->cmd.mr_read);
+	if (mpi_wait_complete(mpi) < 0) {
+		return 0;
+	}
+	return (uint16_t)(ll_mpi_read_data(mpi) & 0xFFFFU);
 }
 
 static void mpi_configure_ahb_cmd(const struct device *dev)
@@ -411,10 +445,18 @@ static void mpi_set_cs_timing(const struct device *dev, uint32_t freq)
 		cs_max = 1140;
 		cshmin = 5;
 		trcmin = 17;
-	} else {
+	} else if (freq <= 156000000) {
+		cs_max = 1235;
+		cshmin = 6;
+		trcmin = 19;
+	} else if (freq <= 168000000) {
 		cs_max = 1330;
 		cshmin = 8;
-		trcmin = 20;
+		trcmin = 23;
+	} else {
+		cs_max = 1520;
+		cshmin = 9;
+		trcmin = 23;
 	}
 
 	ll_mpi_set_cs_timing(mpi, cs_max, cs_min, cshmin, trcmin);
@@ -468,6 +510,8 @@ static int mpi_set_fixlat_opi(const struct device *dev, uint32_t psram_freq)
 
 	data->rd_latency = r_lat;
 	data->wr_latency = w_lat;
+	data->reg_rd_latency = w_lat;
+	data->reg_wr_latency = 1;
 
 	/* Set fixed latency in DCR */
 	ll_mpi_set_fixed_latency(cfg->mpi, 1U);
@@ -488,6 +532,7 @@ static int mpi_set_fixlat_legacy(const struct device *dev, uint32_t psram_freq)
 {
 	const struct memc_sf32lb_mpi_opi_psram_config *cfg = dev->config;
 	struct memc_sf32lb_mpi_opi_psram_data *data = dev->data;
+	MPI_TypeDef *mpi = cfg->mpi;
 	uint8_t rd_lat, wr_lat, mr0, mr4;
 	int ret;
 
@@ -495,51 +540,71 @@ static int mpi_set_fixlat_legacy(const struct device *dev, uint32_t psram_freq)
 	if (psram_freq <= 120000000) {
 		rd_lat = 4;
 		wr_lat = 0;
-	} else if (psram_freq <= 144000000) {
+	} else if (psram_freq <= 156000000) {
 		rd_lat = 5;
 		wr_lat = 0;
 	} else {
 		rd_lat = 6;
 		wr_lat = 2;
+		ll_mpi_set_clock_div(mpi, 2); /* psram_freq / 2 */
 	}
-
 	data->rd_latency = rd_lat;
 	data->wr_latency = wr_lat;
-
+	data->reg_rd_latency = 4; /* default */
+	data->reg_wr_latency = 0; /* default psram_freq < 166MHz */
 	/* Set fixed latency in DCR */
 	ll_mpi_set_fixed_latency(cfg->mpi, 1U);
 
 	/* MR0: fixed-latency + read latency + drive strength */
 	mr0 = (1U << 5) | (rd_lat << 2) | 3U;
 	/* MR4: write latency + refresh */
-	mr4 = (wr_lat << 7) | (1U << 3);
+	mr4 = (wr_lat << 6) | (1U << 3);
 
 	ret = mpi_mr_write(dev, 0, mr0);
 	if (ret < 0) {
-		return ret;
+		goto exit;
 	}
 
-	return mpi_mr_write(dev, 4, mr4);
+	ret = mpi_mr_write(dev, 4, mr4);
+
+	data->reg_rd_latency = rd_lat;
+	data->reg_wr_latency = wr_lat;
+
+exit:
+	ll_mpi_set_clock_div(mpi, 1);
+	return ret;
 }
 
 static int mpi_set_fixlat_hyper(const struct device *dev, uint32_t psram_freq)
 {
 	const struct memc_sf32lb_mpi_opi_psram_config *cfg = dev->config;
+	struct memc_sf32lb_mpi_opi_psram_data *data = dev->data;
 	uint16_t cr0;
 
 	/* HyperRAM CSR0 latency configuration (2 bytes, device byte-swaps) */
 	if (psram_freq <= 85000000) {
-		cr0 = (14U << 12) | 0x078fU;
+		cr0 = (14U << 12) | 0x048fU;
+		data->rd_latency = 3;
+		data->wr_latency = 3;
 	} else if (psram_freq <= 104000000) {
-		cr0 = (15U << 12) | 0x078fU;
+		cr0 = (15U << 12) | 0x048fU;
+		data->rd_latency = 4;
+		data->wr_latency = 4;
 	} else if (psram_freq <= 120000000) {
-		cr0 = (0U << 12) | 0x078fU;
+		cr0 = (0U << 12) | 0x048fU;
+		data->rd_latency = 5;
+		data->wr_latency = 5;
 	} else if (psram_freq <= 144000000) {
-		cr0 = (1U << 12) | 0x078fU;
+		cr0 = (1U << 12) | 0x048fU;
+		data->rd_latency = 6;
+		data->wr_latency = 6;
 	} else {
-		cr0 = (2U << 12) | 0x078fU;
+		cr0 = (2U << 12) | 0x048fU;
+		data->rd_latency = 7;
+		data->wr_latency = 7;
 	}
-
+	data->reg_rd_latency = data->rd_latency;
+	data->reg_wr_latency = 1;
 	/*
 	 * rd/wr latency (dummy cycles) is already set by set_dummy_latency()
 	 * with the shared Xccela OPI table and is used by mpi_configure_ahb_cmd().
@@ -551,15 +616,14 @@ static int mpi_set_fixlat_hyper(const struct device *dev, uint32_t psram_freq)
 
 static const struct sf32lb_psram_proto sf32lb_psram_protos[] = {
 	[SF32LB_PSRAM_PROTO_XCCELA_OPI] = {
-		.ll_proto = LL_MPI_PROTO_OPI,
-		.xlegacy = 0U,
+		.ll_proto = LL_MPI_PROTO_XCCELA_OPI,
 		.dqs = 1U,
 		.imode = CCR_MODE_OCT,
 		.admode = CCR_MODE_OCT,
 		.dmode = CCR_MODE_OCT,
 		.adsize = CCR_ADSIZE_32,
 		.reset_count = 1U,
-		.reset_absize = CCR_ABSIZE_8,
+		.reset_absize = CCR_ABSIZE_16,
 		.mr_wr_len = 2U,
 		.burst_mr8 = true,
 		.dummy_mode = SF32LB_PSRAM_DUMMY_OPI,
@@ -575,8 +639,7 @@ static const struct sf32lb_psram_proto sf32lb_psram_protos[] = {
 		.set_fixlat = mpi_set_fixlat_opi,
 	},
 	[SF32LB_PSRAM_PROTO_XCCELA_LEGACY] = {
-		.ll_proto = LL_MPI_PROTO_OPI,
-		.xlegacy = 1U,
+		.ll_proto = LL_MPI_PROTO_XCCELA_LEGACY,
 		.dqs = 1U,
 		.imode = CCR_MODE_OCT,
 		.admode = CCR_MODE_OCT,
@@ -599,8 +662,7 @@ static const struct sf32lb_psram_proto sf32lb_psram_protos[] = {
 		.set_fixlat = mpi_set_fixlat_legacy,
 	},
 	[SF32LB_PSRAM_PROTO_HYPERRAM] = {
-		.ll_proto = LL_MPI_PROTO_HYPER,
-		.xlegacy = 0U,
+		.ll_proto = LL_MPI_PROTO_HYPERRAM,
 		.dqs = 1U,
 		.imode = CCR_MODE_OCT,
 		.admode = CCR_MODE_OCT,
@@ -613,8 +675,8 @@ static const struct sf32lb_psram_proto sf32lb_psram_protos[] = {
 		.dummy_mode = SF32LB_PSRAM_DUMMY_OPI,
 		.ahb_abmode = CCR_MODE_OCT,
 		.cmd = {
-			.read = 0x0BU,   /* FAST_READ: HyperRAM AHB read command      */
-			.write = 0x02U,  /* WRITE: HyperRAM AHB write command         */
+			.read = 0x0BU,  /* FAST_READ: HyperRAM AHB read command */
+			.write = 0x02U, /* WRITE: HyperRAM AHB write command */
 			.mr_read = 0xE0U,
 			.mr_write = 0x60U,
 			.reset = OPSRAM_CMD_RESET,
@@ -685,8 +747,9 @@ static int memc_sf32lb_mpi_opi_psram_init(const struct device *dev)
 
 	mpi_qspi_init(dev);
 
+	ll_mpi_set_protocol(mpi, proto->ll_proto);
 	/* Calibrate delay */
-	ret = mpi_calibrate_delay(dev);
+	ret = mpi_calibrate_delay(dev, freq);
 	if (ret < 0) {
 		LOG_ERR("Calibration failed: %d", ret);
 		return ret;
@@ -710,13 +773,18 @@ static int memc_sf32lb_mpi_opi_psram_init(const struct device *dev)
 
 	/* Enable MPI and select protocol */
 	ll_mpi_enable(mpi);
-	ll_mpi_set_protocol(mpi, proto->ll_proto);
-	ll_mpi_set_xlegacy(mpi, proto->xlegacy);
 
 	/* Reset PSRAM */
 	ret = mpi_psram_reset(dev);
 	if (ret < 0) {
 		LOG_ERR("PSRAM reset failed: %d", ret);
+		return ret;
+	}
+
+	/* Program fixed-latency mode (device MR + DCR.FIXLAT) */
+	ret = proto->set_fixlat(dev, freq / 2);
+	if (ret < 0) {
+		LOG_ERR("Fixed latency config failed: %d", ret);
 		return ret;
 	}
 
@@ -728,14 +796,6 @@ static int memc_sf32lb_mpi_opi_psram_init(const struct device *dev)
 			return ret;
 		}
 	}
-
-	/* Program fixed-latency mode (device MR + DCR.FIXLAT) */
-	ret = proto->set_fixlat(dev, freq / 2);
-	if (ret < 0) {
-		LOG_ERR("Fixed latency config failed: %d", ret);
-		return ret;
-	}
-
 	/* Configure AHB commands */
 	mpi_configure_ahb_cmd(dev);
 
