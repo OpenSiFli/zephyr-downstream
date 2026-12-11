@@ -27,7 +27,7 @@
 	flash0: flash@0 {
 		compatible = "jedec,qspi-nor";
 		reg = <0x0>;
-		size = <DT_SIZE_M(1)>;
+		size = <DT_SIZE_M(8)>; /* 1 MB = 8 Mbit, JESD216 "size" is in bits */
 		#address-cells = <1>;
 		#size-cells = <1>;
 

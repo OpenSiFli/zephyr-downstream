@@ -146,7 +146,7 @@
 	py25q128ha: flash@0 {
 		compatible = "puya,py25q128ha", "jedec,qspi-nor";
 		reg = <0x0>;
-		size = <DT_SIZE_M(16)>;
+		size = <DT_SIZE_M(128)>; /* 128 Mbit = 16 MB, JESD216 "size" is in bits */
 		quad-enable-requirements = "S2B1v1";
 		#address-cells = <1>;
 		#size-cells = <1>;
