@@ -54,6 +54,7 @@ if(CONFIG_HAS_SIFLI_HAL)
     if(DEFINED SIFLI_CMSIS_SOURCE_DIR)
       zephyr_library_sources(
         ${SIFLI_CMSIS_SOURCE_DIR}/bf0_pin_const.c
+        ${SIFLI_CMSIS_SOURCE_DIR}/pmu_ldo_update.c
       )
     endif()
 
