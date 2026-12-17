@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: SiFli board builds
+
+on:
+  pull_request:
+    branches: [downstream/main]
+  push:
+    branches: [downstream/main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Hello World for SiFli boards
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout Zephyr
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: zephyr
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+
+      - name: Set up Zephyr and the Arm toolchain
+        uses: zephyrproject-rtos/action-zephyr-setup@5ec39f5cba83346d83a836dfed1524270c660e28 # v1.0.14
+        with:
+          app-path: zephyr
+          toolchains: arm-zephyr-eabi
+          west-project-filter: '-.*,+cmsis_6,+hal_sifli'
+          ccache-cache-key: sifli-boards
+
+      - name: Build SiFli boards
+        working-directory: zephyr
+        shell: bash
+        run: |
+          boards=$(west boards -f '{vendor} {name}' | awk '$1 == "sifli" { print $2 }')
+          if [[ -z "$boards" ]]; then
+            echo "::error::No SiFli boards found"
+            exit 1
+          fi
+
+          printf '| Board | Hello World |\n| --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          while read -r board; do
+            echo "::group::Build $board"
+            if west build -b "$board" -d "build/$board" samples/hello_world; then
+              result=Passed
+            else
+              result=Failed
+              status=1
+              echo "::error::Failed to build $board"
+            fi
+            echo "::endgroup::"
+            echo "| $board | $result |" >> "$GITHUB_STEP_SUMMARY"
+          done <<< "$boards"
+          exit "$status"
