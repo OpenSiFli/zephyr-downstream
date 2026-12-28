@@ -56,25 +56,30 @@
 		};
 	};
 
-	/*
-	 * PA26 is not a LED on this board: it is the DPI_G6 line of the RGB
-	 * panel connector. It is used as a placeholder led0 so the generic
-	 * blinky-style samples and the LED API can be exercised while the DPI
-	 * display driver is still missing. The real LED1..LED3 (red/green/blue)
-	 * hang off AW9523B P1_1..P1_3 and are not described here.
-	 */
 	leds {
 		compatible = "gpio-leds";
 
-		led0: led0 {
-			label = "LED0";
-			gpios = <&gpioa_00_31 26 GPIO_ACTIVE_HIGH>;
+		led0: led-0 {
+			label = "LED1 red";
+			gpios = <&aw9523b_gpio 9 GPIO_ACTIVE_LOW>;
+		};
+
+		led1: led-1 {
+			label = "LED2 green";
+			gpios = <&aw9523b_gpio 10 GPIO_ACTIVE_LOW>;
+		};
+
+		led2: led-2 {
+			label = "LED3 blue";
+			gpios = <&aw9523b_gpio 11 GPIO_ACTIVE_LOW>;
 		};
 	};
 
 	aliases {
 		codec0 = &audcodec;
 		led0 = &led0;
+		led1 = &led1;
+		led2 = &led2;
 		sw0 = &key1;
 		sw1 = &key2;
 		sw2 = &key3;
@@ -207,6 +212,26 @@
 	current-speed = <1000000>;
 	pinctrl-0 = <&usart1_default>;
 	pinctrl-names = "default";
+};
+
+&i2c1 {
+	pinctrl-0 = <&i2c1_default>;
+	pinctrl-names = "default";
+	clock-frequency = <I2C_BITRATE_STANDARD>;
+	status = "okay";
+
+	/* U11: AD1 tied to GND, AD0 tied to VDD_3V3. */
+	aw9523b: gpio-expander@59 {
+		compatible = "awinic,aw9523b";
+		reg = <0x59>;
+
+		aw9523b_gpio: gpio-controller {
+			compatible = "awinic,aw9523b-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <16>;
+		};
+	};
 };
 
 &audcodec {
