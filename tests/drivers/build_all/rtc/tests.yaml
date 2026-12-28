@@ -7,6 +7,7 @@ tests:
   drivers.rtc.build.sf32lb:
     platform_allow:
       - sf32lb52_devkit_lcd
+      - sf32lb57_devkit_lcd_n16r16
   drivers.rtc.build.pcf8523:
     depends_on:
       - arduino_spi

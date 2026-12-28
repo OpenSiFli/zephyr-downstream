@@ -8,6 +8,13 @@ compatible: "sifli,sf32lb-rtc"
 include: [rtc-device.yaml, sifli-sf32lb-cfg.yaml]
 
 properties:
+  clocks:
+    required: true
+    description: |
+      One PMUC clock specifier: SF32LB_PMUC_CLOCK_LRC10 or
+      SF32LB_PMUC_CLOCK_LXT32. LXT32 requires an enabled external 32.768 kHz
+      crystal node and pinctrl on the PMUC clock controller.
+
   reg:
     required: true
 

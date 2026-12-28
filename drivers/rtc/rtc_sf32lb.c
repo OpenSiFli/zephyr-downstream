@@ -9,10 +9,16 @@
 
 #include <zephyr/arch/cpu.h>
 #include <zephyr/device.h>
+#include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/rtc.h>
+#include <zephyr/dt-bindings/clock/sf32lb-pmuc-clocks.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/atomic.h>
+#include <zephyr/sys/clock.h>
 
+#ifdef CONFIG_SOC_SERIES_SF32LB57X
+#include <ll_pmuc.h>
+#endif
 #include <ll_rtc.h>
 
 LOG_MODULE_REGISTER(rtc_sf32lb, CONFIG_RTC_LOG_LEVEL);
@@ -24,9 +30,35 @@ LOG_MODULE_REGISTER(rtc_sf32lb, CONFIG_RTC_LOG_LEVEL);
  * clock frequency is as follows:
  *  F(CLK1S) = CLK_RTC / (DIV_A_INT + DIV_A_FRAC / 2^14) / DIV_B
  */
-#define RC10K_DIVA_INT 38U
+#define RC10K_DIVA_INT  38U
 #define RC10K_DIVA_FRAC 4608U
-#define RC10K_DIVB 256U
+#define LXT32_DIVA_INT  128U
+#define SF32LB_RTC_DIVB 256U
+
+#define RTC_SF32LB_CLOCK_CTLR(n) DT_INST_CLOCKS_CTLR(n)
+#define RTC_SF32LB_CLOCK_ID(n)   DT_INST_CLOCKS_CELL(n, clk_id)
+#define RTC_SF32LB_CLOCK_ASSERTS(n)                                                                \
+	BUILD_ASSERT(DT_INST_PROP_LEN(n, clocks) == 1, "RTC requires one clock");                  \
+	BUILD_ASSERT(DT_NODE_HAS_COMPAT(RTC_SF32LB_CLOCK_CTLR(n), sifli_sf32lb_pmuc_clk) &&        \
+			     DT_NODE_HAS_STATUS_OKAY(RTC_SF32LB_CLOCK_CTLR(n)),                    \
+		     "RTC requires an enabled SF32LB PMUC clock controller");                      \
+	BUILD_ASSERT(RTC_SF32LB_CLOCK_ID(n) == SF32LB_PMUC_CLOCK_LRC10 ||                          \
+			     RTC_SF32LB_CLOCK_ID(n) == SF32LB_PMUC_CLOCK_LXT32,                    \
+		     "RTC clock must be LRC10 or LXT32");                                          \
+	BUILD_ASSERT(RTC_SF32LB_CLOCK_ID(n) != SF32LB_PMUC_CLOCK_LXT32 ||                          \
+			     DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(lxt32)),                         \
+		     "RTC LXT32 requires an enabled LXT32 node");
+#ifdef CONFIG_SOC_SERIES_SF32LB57X
+#define RTC_SF32LB_PMUC_CONFIG(n) .pmuc = (PMUC_TypeDef *)DT_REG_ADDR(RTC_SF32LB_CLOCK_CTLR(n)),
+#else
+#define RTC_SF32LB_PMUC_CONFIG(n)
+#endif
+/* clang-format off */
+#define RTC_SF32LB_CLOCK_CONFIG(n)                                                                 \
+	RTC_SF32LB_PMUC_CONFIG(n)                                                                  \
+	.clock_dev = DEVICE_DT_GET(RTC_SF32LB_CLOCK_CTLR(n)),                                      \
+	.clock_id = RTC_SF32LB_CLOCK_ID(n),
+/* clang-format on */
 
 #ifdef CONFIG_RTC_ALARM
 #define RTC_SF32LB_ALRM_MASK_ALL                                                                   \
@@ -55,6 +87,11 @@ struct rtc_sf32lb_data {
 struct rtc_sf32lb_config {
 	RTC_TypeDef *rtc;
 	uintptr_t cfg;
+#ifdef CONFIG_SOC_SERIES_SF32LB57X
+	PMUC_TypeDef *pmuc;
+#endif
+	const struct device *clock_dev;
+	uint32_t clock_id;
 #ifdef CONFIG_RTC_ALARM
 	void (*irq_config_func)(void);
 	uint16_t alarms_count;
@@ -92,7 +129,7 @@ static int rtc_sf32lb_set_time(const struct device *dev, const struct rtc_time *
 		year = (uint8_t)(timeptr->tm_year - 100);
 	}
 
-	subsec = FIELD_PREP(RTC_TR_SS_Msk, timeptr->tm_nsec * RC10K_DIVA_FRAC / 1000000000U);
+	subsec = (uint64_t)timeptr->tm_nsec * SF32LB_RTC_DIVB / NSEC_PER_SEC;
 
 	/* Write TR and DR in a single INIT session to ensure consistency */
 	ll_rtc_enter_init_mode(config->rtc);
@@ -128,7 +165,7 @@ static int rtc_sf32lb_get_time(const struct device *dev, struct rtc_time *timept
 	timeptr->tm_hour = bcd2bin(FIELD_GET(RTC_TR_HT_Msk | RTC_TR_HU_Msk, reg));
 	timeptr->tm_min = bcd2bin(FIELD_GET(RTC_TR_MNT_Msk | RTC_TR_MNU_Msk, reg));
 	timeptr->tm_sec = bcd2bin(FIELD_GET(RTC_TR_ST_Msk | RTC_TR_SU_Msk, reg));
-	timeptr->tm_nsec = FIELD_GET(RTC_TR_SS_Msk, reg) * 1000000000U / RC10K_DIVA_FRAC;
+	timeptr->tm_nsec = (uint64_t)FIELD_GET(RTC_TR_SS_Msk, reg) * NSEC_PER_SEC / SF32LB_RTC_DIVB;
 
 	reg = ll_rtc_get_date_shadow((HPSYS_CFG_TypeDef *)config->cfg);
 
@@ -326,10 +363,35 @@ static DEVICE_API(rtc, rtc_sf32lb_driver_api) = {
 static int rtc_sf32lb_init(const struct device *dev)
 {
 	const struct rtc_sf32lb_config *config = dev->config;
+	clock_control_subsys_t clock = (clock_control_subsys_t)(uintptr_t)config->clock_id;
+	bool use_lxt32 = config->clock_id == SF32LB_PMUC_CLOCK_LXT32;
+	uint8_t diva_int = use_lxt32 ? LXT32_DIVA_INT : RC10K_DIVA_INT;
+	uint32_t diva_frac = use_lxt32 ? 0U : RC10K_DIVA_FRAC;
+	int ret;
 
-	/* Program INT + FRAC + DIVB for an exact 1 Hz from clk_lrc10 (see manual 9.6) */
-	ll_rtc_set_prescaler(config->rtc, RC10K_DIVA_INT, RC10K_DIVB);
-	ll_rtc_set_prescaler_frac(config->rtc, RC10K_DIVA_FRAC);
+	if (!device_is_ready(config->clock_dev)) {
+		return -ENODEV;
+	}
+
+	/* Do not restart an oscillator that the PMUC has already enabled. */
+	if (clock_control_get_status(config->clock_dev, clock) != CLOCK_CONTROL_STATUS_ON) {
+		ret = clock_control_on(config->clock_dev, clock);
+		if (ret < 0) {
+			return ret;
+		}
+	}
+
+#if defined(CONFIG_SOC_SERIES_SF32LB52X)
+	ll_rtc_set_lpclk_source(config->rtc, use_lxt32 ? LL_RTC_LPCLK_LXT32 : LL_RTC_LPCLK_LRC10);
+#elif defined(CONFIG_SOC_SERIES_SF32LB57X)
+	ll_pmuc_set_sel_rtc(config->pmuc, use_lxt32 ? LL_PMUC_RTC_LXT32 : LL_PMUC_RTC_LRC10);
+#endif
+
+	/* PSCLR must be programmed in initialization mode. */
+	ll_rtc_enter_init_mode(config->rtc);
+	ll_rtc_set_prescaler(config->rtc, diva_int, SF32LB_RTC_DIVB);
+	ll_rtc_set_prescaler_frac(config->rtc, diva_frac);
+	ll_rtc_exit_init_mode(config->rtc);
 
 #ifdef CONFIG_RTC_ALARM
 	if (config->irq_config_func) {
@@ -339,15 +401,18 @@ static int rtc_sf32lb_init(const struct device *dev)
 	return 0;
 }
 
+/* clang-format off */
 #define RTC_SF32LB_DEFINE(n)                                                                       \
+	RTC_SF32LB_CLOCK_ASSERTS(n)                                                                \
 	IF_ENABLED(CONFIG_RTC_ALARM, (                                                             \
 		static void rtc_sf32lb_irq_config_func_##n(void);))                                \
 	static const struct rtc_sf32lb_config rtc_sf32lb_config_##n = {                            \
-		.rtc = (RTC_TypeDef *)DT_INST_REG_ADDR(n),                                                       \
+		.rtc = (RTC_TypeDef *)DT_INST_REG_ADDR(n),                                         \
 		.cfg = DT_REG_ADDR(DT_INST_PHANDLE(n, sifli_cfg)),                                 \
+		RTC_SF32LB_CLOCK_CONFIG(n)                                                         \
 		IF_ENABLED(CONFIG_RTC_ALARM,                                                       \
 			(.irq_config_func = rtc_sf32lb_irq_config_func_##n,))                      \
-				   IF_ENABLED(CONFIG_RTC_ALARM,                                    \
+		IF_ENABLED(CONFIG_RTC_ALARM,                                                       \
 			(.alarms_count = DT_INST_PROP(n, alarms_count),)) };                       \
 	static struct rtc_sf32lb_data rtc_sf32lb_data##n;                                          \
 	DEVICE_DT_INST_DEFINE(n, rtc_sf32lb_init, NULL, &rtc_sf32lb_data##n,                       \
@@ -360,5 +425,6 @@ static int rtc_sf32lb_init(const struct device *dev)
 			    DEVICE_DT_INST_GET(n), 0);                                             \
 		irq_enable(DT_INST_IRQN(n));                                                       \
 	}));
+/* clang-format on */
 
 DT_INST_FOREACH_STATUS_OKAY(RTC_SF32LB_DEFINE)
