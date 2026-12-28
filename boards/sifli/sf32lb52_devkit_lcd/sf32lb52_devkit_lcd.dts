@@ -197,6 +197,7 @@
 };
 
 &rtc {
+	clocks = <&pmuc_clk SF32LB_PMUC_CLOCK_LXT32>;
 	status = "okay";
 };
 

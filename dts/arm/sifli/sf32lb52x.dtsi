@@ -456,6 +456,7 @@
 			#address-cells = <1>;
 			#size-cells = <1>;
 			interrupts = <49 0>;
+			clocks = <&pmuc_clk SF32LB_PMUC_CLOCK_LRC10>;
 			sifli,cfg = <&cfg>;
 			alarms-count = <1>;
 			status = "disabled";

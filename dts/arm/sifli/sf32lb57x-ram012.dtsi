@@ -35,7 +35,7 @@
 
 		sram1_shared: memory@20400000 {
 			compatible = "zephyr,memory-region", "mmio-sram";
-			reg = <0x20400000 DT_SIZE_K(64)>;
+			reg = <0x20400000 DT_SIZE_K(80)>;
 			device_type = "memory";
 			zephyr,memory-region = "sram1_shared";
 			zephyr,memory-attr = <DT_MEM_ARM(ATTR_MPU_RAM_NOCACHE)>;

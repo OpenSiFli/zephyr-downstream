@@ -32,6 +32,12 @@
 
 #define MPI_FIFO_SIZE 64U
 
+#ifdef MPI_MISCR_RXCLKINV
+#define QSPI_HAS_RX_CLK_INVERT 1
+#else
+#define QSPI_HAS_RX_CLK_INVERT 0
+#endif
+
 
 #define MPI_CCRX_IMODE_SINGLE  FIELD_PREP(MPI_CCR1_IMODE_Msk, 1U)
 #define MPI_CCRX_ADMODE_NONE   FIELD_PREP(MPI_CCR1_ADMODE_Msk, 0U)
@@ -591,7 +597,9 @@ static __ramfunc int flash_sf32lb_mpi_qspi_nor_init(const struct device *dev)
 
 	ll_mpi_set_fifo_tx_slots(data->mpi, 1U);
 
+#if QSPI_HAS_RX_CLK_INVERT
 	ll_mpi_set_rx_clk_invert(data->mpi, !!data->invert_rx_clk);
+#endif
 
 	ll_mpi_set_clock_div(data->mpi, data->psclr);
 
@@ -670,6 +678,8 @@ static __ramfunc int flash_sf32lb_mpi_qspi_nor_init(const struct device *dev)
 		DT_STRING_TOKEN_OR(DT_INST_CHILD(n, flash_0), quad_enable_requirements, NONE))
 
 #define FLASH_SF32LB_MPI_QSPI_NOR_DEFINE(n)                                                        \
+	BUILD_ASSERT(QSPI_HAS_RX_CLK_INVERT || !DT_INST_PROP(n, sifli_invert_rx_clk),              \
+		     "sifli,invert-rx-clk requires MPI RX clock inversion support");               \
 	BUILD_ASSERT((DT_INST_CHILD_NUM(n) == 1),                                                  \
 		     "Only one memory node is supported per MPI controller");                      \
 	BUILD_ASSERT((QSPI_IS_QUAD(n) && (QSPI_QER(n) != JESD216_DW15_QER_VAL_NONE)),              \
