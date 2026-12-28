@@ -23,6 +23,7 @@
 		zephyr,flash = &py25q129ha;
 		zephyr,flash-controller = &mpi2;
 		zephyr,code-partition = &code;
+		zephyr,settings-partition = &storage_partition;
 		zephyr,console = &usart1;
 		zephyr,shell-uart = &usart1;
 		zephyr,crc = &crc;
@@ -74,12 +75,28 @@
 
 	aliases {
 		codec0 = &audcodec;
+		flash-test-partition = &lfs_partition;
 		led0 = &led0;
 		sw0 = &key1;
 		sw1 = &key2;
 		sw2 = &key3;
 		rtc = &rtc;
 		watchdog0 = &iwdt;
+	};
+
+	fstab {
+		compatible = "zephyr,fstab";
+
+		lfs1: lfs1 {
+			compatible = "zephyr,fstab,littlefs";
+			partition = <&lfs_partition>;
+			mount-point = "/lfs";
+			read-size = <16>;
+			prog-size = <16>;
+			cache-size = <64>;
+			lookahead-size = <32>;
+			block-cycles = <512>;
+		};
 	};
 
 	/* 16 MB OPI PSRAM stacked in the SF32LB57-MOD-WD module (N16R16). */
@@ -191,7 +208,19 @@
 				code: partition@10000 {
 					compatible = "zephyr,mapped-partition";
 					label = "code";
-					reg = <0x10000 DT_SIZE_K(16320)>;
+					reg = <0x10000 DT_SIZE_K(16224)>;
+				};
+
+				lfs_partition: partition@fe8000 {
+					compatible = "zephyr,mapped-partition";
+					label = "littlefs";
+					reg = <0xfe8000 DT_SIZE_K(64)>;
+				};
+
+				storage_partition: partition@ff8000 {
+					compatible = "zephyr,mapped-partition";
+					label = "storage";
+					reg = <0xff8000 DT_SIZE_K(32)>;
 				};
 			};
 		};

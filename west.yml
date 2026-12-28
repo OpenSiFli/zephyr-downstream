@@ -247,7 +247,7 @@ manifest:
     - name: hal_sifli
       remote: opensifli
       repo-path: zephyr-hal_sifli-downstream
-      revision: 5e9c65d5012e87177edd4fe8aefe0c24a606cc0c
+      revision: a2548266fe6d20bebe5748cd427e5060b366c8aa
       path: modules/hal/sifli
       groups:
         - hal
