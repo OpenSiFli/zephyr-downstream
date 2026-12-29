@@ -9,6 +9,7 @@ tests:
     tags: codec
     integration_platforms:
       - sf32lb52_devkit_lcd
+      - sf32lb57_devkit_lcd_n16r16
     harness: console
     harness_config:
       type: multi_line

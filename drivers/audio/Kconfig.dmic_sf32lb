@@ -1,0 +1,20 @@
+# Copyright (c) 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+
+config AUDIO_DMIC_SF32LB
+	bool "SiFli SF32LB PDM microphone controller"
+	default y
+	depends on SOC_SERIES_SF32LB57X && DT_HAS_SIFLI_SF32LB_PDM_ENABLED
+	select DMA
+	select PINCTRL
+	select GPIO
+	help
+	  Capture 16-bit PCM from one or two microphones on a shared PDM data line.
+
+config AUDIO_DMIC_SF32LB_AUDPLL
+	bool "Use the shared audio PLL for PDM capture"
+	depends on AUDIO_DMIC_SF32LB && AUDIO_CODEC_SF32LB
+	default y
+	help
+	  Generate a 3.072 MHz PDM clock from the codec's 49.152 MHz PLL.
+	  When disabled, use the 2.4 MHz crystal-derived clock instead.

@@ -13,6 +13,7 @@
 #include <zephyr/drivers/dma/sf32lb.h>
 #include <zephyr/drivers/clock_control/sf32lb.h>
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/pinctrl.h>
 #include <zephyr/audio/codec.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/util.h>
@@ -22,6 +23,8 @@
 
 #include <ll_audcodec.h>
 #include <ll_pmuc.h>
+
+#include "sf32lb_audpll.h"
 
 LOG_MODULE_REGISTER(sifli_codec, CONFIG_AUDIO_CODEC_LOG_LEVEL);
 
@@ -138,6 +141,8 @@ struct sf32lb_codec_driver_config {
 	struct sf32lb_dma_dt_spec dma_rx;
 	struct sf32lb_clock_dt_spec clock;
 	struct gpio_dt_spec pa_power_dt;
+	uint32_t pa_startup_delay_ms;
+	const struct pinctrl_dev_config *pcfg;
 };
 
 static const int hardware_gain_of_volume[16] = {
@@ -205,33 +210,37 @@ static void pmu_enable_audio(int enable)
 	}
 }
 
-static int config_dac_path(AUDCODEC_TypeDef *codec, uint16_t bypass)
+static void config_dac_path(AUDCODEC_TypeDef *codec, bool bypass)
 {
-	uint32_t reg_val;
+	uint32_t reg_val = FIELD_PREP(AUDCODEC_DAC_CH0_DEBUG_BYPASS_Msk, bypass) |
+			   FIELD_PREP(AUDCODEC_DAC_CH0_DEBUG_DATA_OUT_Msk, 0xFF);
 
-	if (bypass) {
-		ll_audcodec_dac_set_channel_mute(codec, 0U, 1U);
-		reg_val = FIELD_PREP(AUDCODEC_DAC_CH0_DEBUG_BYPASS_Msk, 1) |
-			  FIELD_PREP(AUDCODEC_DAC_CH0_DEBUG_DATA_OUT_Msk, 0xFF);
-		ll_audcodec_dac_set_channel_debug(codec, 0U, reg_val);
+	ll_audcodec_dac_set_channel_mute(codec, 0U, bypass);
+	ll_audcodec_dac_set_channel_debug(codec, 0U, reg_val);
+#ifdef AUDCODEC_DAC_CH1_DEBUG_BYPASS_Msk
+	reg_val = FIELD_PREP(AUDCODEC_DAC_CH1_DEBUG_BYPASS_Msk, bypass) |
+		  FIELD_PREP(AUDCODEC_DAC_CH1_DEBUG_DATA_OUT_Msk, 0xFF);
+	ll_audcodec_dac_set_channel_mute(codec, 1U, bypass);
+	ll_audcodec_dac_set_channel_debug(codec, 1U, reg_val);
+#endif
+}
 
-		ll_audcodec_dac_set_channel_mute(codec, 1U, 1U);
-		reg_val = FIELD_PREP(AUDCODEC_DAC_CH1_DEBUG_BYPASS_Msk, 1) |
-			  FIELD_PREP(AUDCODEC_DAC_CH1_DEBUG_DATA_OUT_Msk, 0xFF);
-		ll_audcodec_dac_set_channel_debug(codec, 1U, reg_val);
-	} else {
-		ll_audcodec_dac_set_channel_mute(codec, 0U, 0U);
-		reg_val = FIELD_PREP(AUDCODEC_DAC_CH0_DEBUG_BYPASS_Msk, 0) |
-			  FIELD_PREP(AUDCODEC_DAC_CH0_DEBUG_DATA_OUT_Msk, 0xFF);
-		ll_audcodec_dac_set_channel_debug(codec, 0U, reg_val);
+#ifdef CONFIG_AUDIO_DMIC_SF32LB_AUDPLL
+static K_MUTEX_DEFINE(audpll_lock);
+static unsigned int pdm_users;
+#endif
 
-		ll_audcodec_dac_set_channel_mute(codec, 1U, 0U);
-		reg_val = FIELD_PREP(AUDCODEC_DAC_CH1_DEBUG_BYPASS_Msk, 0) |
-			  FIELD_PREP(AUDCODEC_DAC_CH1_DEBUG_DATA_OUT_Msk, 0xFF);
-		ll_audcodec_dac_set_channel_debug(codec, 1U, reg_val);
+static void codec_reset_pll(AUDCODEC_TypeDef *codec, uint32_t delay_us)
+{
+#ifdef CONFIG_AUDIO_DMIC_SF32LB_AUDPLL
+	/* An XTAL-clocked codec must not interrupt a running PDM clock. */
+	if (pdm_users) {
+		return;
 	}
-
-	return 0;
+#endif
+	ll_audcodec_pll_assert_reset(codec);
+	k_busy_wait(delay_us);
+	ll_audcodec_pll_release_reset(codec);
 }
 
 static void config_analog_dac_path(AUDCODEC_TypeDef *codec, const struct sf32lb_codec_dac_clk *clk)
@@ -241,42 +250,53 @@ static void config_analog_dac_path(AUDCODEC_TypeDef *codec, const struct sf32lb_
 
 	ll_audcodec_pll_set_chop_clocks(codec, 1U, 1U);
 
-	ll_audcodec_pll_assert_reset(codec);
-
-	/* wait for pll stable */
-	k_busy_wait(WAIT_PLL_STABLE_US);
-
-	ll_audcodec_pll_release_reset(codec);
+	codec_reset_pll(codec, WAIT_PLL_STABLE_US);
 	ll_audcodec_dac1_set_lp_mode(codec, 0U);
 	ll_audcodec_dac1_set_en_os_dac(codec, 0U);
+#ifdef AUDCODEC_DAC2_CFG_EN_DAC
 	ll_audcodec_dac2_set_en_os_dac(codec, 0U);
+#endif
 	ll_audcodec_dac1_set_en_vcm(codec, 1U);
+#ifdef AUDCODEC_DAC2_CFG_EN_DAC
 	ll_audcodec_dac2_set_en_vcm(codec, 0U);
+#endif
 	/* wait for vcm stable */
 	k_busy_wait(WAIT_VCM_STABLE_US);
 
 	ll_audcodec_dac1_set_en_amp(codec, 1U);
+#ifdef AUDCODEC_DAC2_CFG_EN_DAC
 	ll_audcodec_dac2_set_en_amp(codec, 0U);
-	/* wait amp stable*/
+#endif
 	k_busy_wait(WAIT_AMP_STABLE_US);
 
 	ll_audcodec_dac1_set_en_os_dac(codec, 1U);
+#ifdef AUDCODEC_DAC2_CFG_EN_DAC
 	ll_audcodec_dac2_set_en_os_dac(codec, 1U);
+#endif
 	k_busy_wait(WAIT_DAC_STABLE_US);
 	ll_audcodec_dac1_set_en_dac(codec, 1U);
+#ifdef AUDCODEC_DAC2_CFG_EN_DAC
 	ll_audcodec_dac2_set_en_dac(codec, 0U);
+#endif
 	k_busy_wait(WAIT_DAC_STABLE_US);
 	ll_audcodec_dac1_set_sr(codec, 0U);
+#ifdef AUDCODEC_DAC2_CFG_EN_DAC
 	ll_audcodec_dac2_set_sr(codec, 0U);
+#endif
 }
 
 static void config_analog_adc_path(AUDCODEC_TypeDef *codec, const struct sf32lb_codec_adc_clk *clk)
 {
 	uint32_t reg_val;
 
+#ifdef AUDCODEC_ADC_ANA_CFG_PSW_EN
+	ll_audcodec_adc_set_psw_enable(codec, 1U);
+#endif
 	ll_audcodec_bg_set_smpl(codec, 0U);
 	ll_audcodec_adc_set_micbias_enable(codec, 1U);
+#ifdef AUDCODEC_ADC_ANA_CFG_MICBIAS_CHOP_EN
 	ll_audcodec_adc_set_micbias_chop_enable(codec, 0U);
+#endif
 	/* delay 2ms*/
 	k_busy_wait(WAIT_MICBIAS_STABLE_US);
 
@@ -300,15 +320,13 @@ static void config_analog_adc_path(AUDCODEC_TypeDef *codec, const struct sf32lb_
 		  FIELD_PREP(AUDCODEC_PLL_CFG6_SEL_CLK_ADC_SOURCE_Msk, clk->sel_clk_adc_source);
 	ll_audcodec_pll_set_cfg6(codec, reg_val);
 
-	ll_audcodec_pll_assert_reset(codec);
-
-	k_busy_wait(WAIT_RESET_LOW_TO_HIGH_US);
-
-	ll_audcodec_pll_release_reset(codec);
+	codec_reset_pll(codec, WAIT_RESET_LOW_TO_HIGH_US);
 
 	ll_audcodec_adc1_set_diff_enable(codec, 0U);
 
+#ifdef AUDCODEC_ADC1_CFG1_DACN_EN
 	ll_audcodec_adc1_set_dacn_enable(codec, 0U);
+#endif
 
 	ll_audcodec_adc1_set_fsp(codec, clk->fsp);
 
@@ -321,7 +339,9 @@ static void config_analog_adc_path(AUDCODEC_TypeDef *codec, const struct sf32lb_
 	ll_audcodec_adc1_set_enable(codec, 1U);
 	ll_audcodec_adc1_set_rstb(codec, 0U);
 
+#ifdef AUDCODEC_ADC1_CFG1_VREF_SEL_Msk
 	ll_audcodec_adc1_set_vref_sel(codec, 2U);
+#endif
 
 	/* wait 20ms */
 	k_sleep(K_MSEC(20));
@@ -375,32 +395,42 @@ static inline void close_analog_adc_path(AUDCODEC_TypeDef *codec)
 	ll_audcodec_adc1_set_enable(codec, 0U);
 	ll_audcodec_adc2_set_enable(codec, 0U);
 	ll_audcodec_adc_set_micbias_enable(codec, 0U);
+#ifdef AUDCODEC_ADC_ANA_CFG_PSW_EN
+	ll_audcodec_adc_set_psw_enable(codec, 0U);
+#endif
 }
 
 static inline void close_analog_dac_path(AUDCODEC_TypeDef *codec)
 {
 	ll_audcodec_dac1_set_sr(codec, 1U);
+#ifdef AUDCODEC_DAC2_CFG_EN_DAC
 	ll_audcodec_dac2_set_sr(codec, 1U);
-	/*wait SR clear stable*/
+#endif
 	k_busy_wait(CODEC_STABLE_WAIT_US);
 	ll_audcodec_dac1_set_en_dac(codec, 0U);
+#ifdef AUDCODEC_DAC2_CFG_EN_DAC
 	ll_audcodec_dac2_set_en_dac(codec, 0U);
-	/*wait DAC clear stable*/
+#endif
 	k_busy_wait(CODEC_STABLE_WAIT_US);
 	ll_audcodec_dac1_set_en_vcm(codec, 0U);
+#ifdef AUDCODEC_DAC2_CFG_EN_DAC
 	ll_audcodec_dac2_set_en_vcm(codec, 0U);
-	/*wait AMP clear stable*/
+#endif
 	k_busy_wait(CODEC_STABLE_WAIT_US);
 	ll_audcodec_dac1_set_en_amp(codec, 0U);
-	ll_audcodec_dac2_set_en_amp(codec, 0U);
 	ll_audcodec_dac1_set_en_os_dac(codec, 0U);
+#ifdef AUDCODEC_DAC2_CFG_EN_DAC
+	ll_audcodec_dac2_set_en_amp(codec, 0U);
 	ll_audcodec_dac2_set_en_os_dac(codec, 0U);
+#endif
 }
 
 static inline void clear_dac_channel(AUDCODEC_TypeDef *codec)
 {
 	ll_audcodec_dac_set_channel_enable(codec, 0U, 0U);
+#ifdef AUDCODEC_DAC_CH1_CFG_ENABLE
 	ll_audcodec_dac_set_channel_enable(codec, 1U, 0U);
+#endif
 	ll_audcodec_dac_path_set_reset(codec);
 	ll_audcodec_dac_path_clear_reset(codec);
 }
@@ -549,7 +579,7 @@ static void pll_turn_on(AUDCODEC_TypeDef *codec)
 
 	ll_audcodec_pll_set_analog_enable(codec, 1U);
 
-	ll_audcodec_pll_set_icp_sel(codec, 8U);
+	ll_audcodec_pll_set_icp_sel(codec, IS_ENABLED(CONFIG_SOC_SERIES_SF32LB57X) ? 3U : 8U);
 
 	ll_audcodec_pll_set_en_dig(codec, 1U);
 	ll_audcodec_pll_set_en_sdm(codec, 1U);
@@ -664,6 +694,64 @@ static int pll_update_freq(AUDCODEC_TypeDef *codec, uint8_t type)
 	}
 	return ret;
 }
+
+#ifdef CONFIG_AUDIO_DMIC_SF32LB_AUDPLL
+/* SF32LB57 has one physical AUDPLL shared by the codec and PDM controllers. */
+
+int sf32lb_audpll_pdm_get(void)
+{
+	const struct device *dev = DEVICE_DT_GET_ONE(sifli_sf32lb_audcodec);
+	const struct sf32lb_codec_driver_config *cfg = dev->config;
+	struct sf32lb_audcodec_data *data = dev->data;
+	int ret = 0;
+
+	if (!device_is_ready(dev)) {
+		return -ENODEV;
+	}
+	k_mutex_lock(&audpll_lock, K_FOREVER);
+	if (pdm_users != 0U) {
+		pdm_users++;
+		goto out;
+	}
+	/* Do not change the codec PLL frequency while streaming. */
+	if (data->pll_state == AUDIO_PLL_ENABLE) {
+		ret = -EBUSY;
+		goto out;
+	}
+	if (data->pll_state == AUDIO_PLL_CLOSED) {
+		pll_turn_on(cfg->codec);
+	}
+	ll_audcodec_pll_set_fc_vco(cfg->codec, g_pll_vco_tab[0].vco_value);
+	for (int i = 0; i < 3; i++) {
+		if (pll_update_freq(cfg->codec, 0) == 0) {
+			data->pll_state = AUDIO_PLL_OPEN;
+			pdm_users = 1U;
+			goto out;
+		}
+	}
+	if (data->pll_state == AUDIO_PLL_CLOSED) {
+		pll_turn_off(cfg->codec);
+	}
+	ret = -ETIMEDOUT;
+out:
+	k_mutex_unlock(&audpll_lock);
+	return ret;
+}
+
+void sf32lb_audpll_pdm_put(void)
+{
+	const struct device *dev = DEVICE_DT_GET_ONE(sifli_sf32lb_audcodec);
+	const struct sf32lb_codec_driver_config *cfg = dev->config;
+	struct sf32lb_audcodec_data *data = dev->data;
+
+	k_mutex_lock(&audpll_lock, K_FOREVER);
+	if (pdm_users && --pdm_users == 0U && !data->tx_enable && !data->rx_enable) {
+		pll_turn_off(cfg->codec);
+		data->pll_state = AUDIO_PLL_CLOSED;
+	}
+	k_mutex_unlock(&audpll_lock);
+}
+#endif
 
 static inline void wait_pll_done(AUDCODEC_TypeDef *codec)
 {
@@ -953,6 +1041,8 @@ static int codec_write(const struct device *dev, uint8_t *data, size_t size)
 		if (size < dev_data->tx_half_dma_size) {
 			memset(dev_data->tx_write_ptr + size, 0, dev_data->tx_half_dma_size - size);
 		}
+		/* DMA reads the entire half, including any zero padding. */
+		sys_cache_data_flush_range(dev_data->tx_write_ptr, dev_data->tx_half_dma_size);
 	}
 	return 0;
 }
@@ -978,7 +1068,15 @@ static int codec_configure(const struct device *dev, struct audio_codec_cfg *cfg
 	pcm_cfg = &cfg->dai_cfg.pcm;
 
 	if ((pcm_cfg->dir & AUDIO_DAI_DIR_TX)) {
+		size_t align = MAX(sizeof(uint32_t), sys_cache_data_line_size_get());
 		uint8_t i;
+
+		if (data->tx_enable) {
+			return -EBUSY;
+		}
+		if (!pcm_cfg->block_size || pcm_cfg->block_size > (SIZE_MAX - (align - 1)) / 2) {
+			return -EINVAL;
+		}
 
 		for (i = 0; i < ARRAY_SIZE(codec_dac_clk_config); i++) {
 			if (pcm_cfg->samplerate == codec_dac_clk_config[i].samplerate) {
@@ -989,17 +1087,21 @@ static int codec_configure(const struct device *dev, struct audio_codec_cfg *cfg
 		}
 		__ASSERT(i < ARRAY_SIZE(codec_dac_clk_config), "tx smprate error");
 
-		data->tx_half_dma_size = pcm_cfg->block_size;
-		if (!data->tx_buf) {
-			data->tx_buf =
-				k_aligned_alloc(sizeof(uint32_t), data->tx_half_dma_size * 2);
-		}
+		if (!data->tx_buf || data->tx_half_dma_size != pcm_cfg->block_size) {
+			/* Pad the allocation, not the DMA half-buffer stride. */
+			size_t bytes = ROUND_UP(pcm_cfg->block_size * 2, align);
+			uint8_t *buf = k_aligned_alloc(align, bytes);
 
-		if (!data->tx_buf) {
-			return -ENOMEM;
+			if (!buf) {
+				return -ENOMEM;
+			}
+			k_free(data->tx_buf);
+			data->tx_buf = buf;
+			data->tx_half_dma_size = pcm_cfg->block_size;
 		}
 
 		memset(data->tx_buf, 0, data->tx_half_dma_size * 2);
+		sys_cache_data_flush_range(data->tx_buf, data->tx_half_dma_size * 2);
 		sys_write32((uint32_t)data->tx_buf, (uintptr_t)&data->tx_write_ptr);
 
 		hw_cfg->dac_cfg.opmode = 1; /* not work with audprc */
@@ -1085,17 +1187,16 @@ void dma_rx_callback(const struct device *dev_dma, void *user_data, uint32_t cha
 	}
 }
 
-static void pa_power_enable(const struct gpio_dt_spec *spec)
+static void pa_power_enable(const struct sf32lb_codec_driver_config *cfg)
 {
-	/* configure PA power pin */
-	(void)gpio_pin_configure_dt(spec, GPIO_OUTPUT_HIGH);
-	k_sleep(K_MSEC(10)); /* wait for PA power stable */
+	(void)gpio_pin_configure_dt(&cfg->pa_power_dt, GPIO_OUTPUT_ACTIVE);
+	k_sleep(K_MSEC(cfg->pa_startup_delay_ms));
 }
 
 static void pa_power_disable(const struct gpio_dt_spec *spec)
 {
 	/* configure PA power pin */
-	(void)gpio_pin_configure_dt(spec, GPIO_OUTPUT_LOW);
+	(void)gpio_pin_configure_dt(spec, GPIO_OUTPUT_INACTIVE);
 	k_sleep(K_MSEC(10)); /* wait for PA power stable */
 }
 
@@ -1174,7 +1275,7 @@ static int codec_start(const struct device *dev, audio_dai_dir_t dir)
 		data->tx_enable = 1;
 		ll_audcodec_enable_dac(cfg->codec);
 
-		pa_power_enable(&cfg->pa_power_dt);
+		pa_power_enable(cfg);
 		mute_dac_path(dev, cfg->codec, 0);
 	}
 
@@ -1224,6 +1325,11 @@ static int codec_stop(const struct device *dev, audio_dai_dir_t dir)
 	}
 
 	if (stop_rx || stop_tx) {
+#ifdef CONFIG_AUDIO_DMIC_SF32LB_AUDPLL
+		if (pdm_users || data->tx_enable || data->rx_enable) {
+			return r;
+		}
+#endif
 		pll_turn_off(cfg->codec);
 		data->pll_state = AUDIO_PLL_CLOSED;
 	} else {
@@ -1303,6 +1409,13 @@ static int codec_driver_init(const struct device *dev)
 		goto end;
 	}
 
+	if (cfg->pcfg->state_cnt > 0) {
+		r = pinctrl_apply_state(cfg->pcfg, PINCTRL_STATE_DEFAULT);
+		if (r < 0) {
+			return r;
+		}
+	}
+
 	if (!sf32lb_clock_is_ready_dt(&cfg->clock)) {
 		r = -ENODEV;
 		goto end;
@@ -1328,25 +1441,60 @@ end:
 	return r;
 }
 
+#ifdef CONFIG_AUDIO_DMIC_SF32LB_AUDPLL
+static int codec_shared_start(const struct device *dev, audio_dai_dir_t dir)
+{
+	struct sf32lb_audcodec_data *data = dev->data;
+	int ret;
+
+	k_mutex_lock(&audpll_lock, K_FOREVER);
+	if (pdm_users && codec_dac_clk_config[data->hw_config.samplerate_index].clk_src_sel) {
+		ret = -EBUSY;
+	} else {
+		ret = codec_start(dev, dir);
+	}
+	k_mutex_unlock(&audpll_lock);
+	return ret;
+}
+
+static int codec_shared_stop(const struct device *dev, audio_dai_dir_t dir)
+{
+	int ret;
+
+	k_mutex_lock(&audpll_lock, K_FOREVER);
+	ret = codec_stop(dev, dir);
+	k_mutex_unlock(&audpll_lock);
+	return ret;
+}
+#endif
+
 static DEVICE_API(audio_codec, codec_driver_api) = {
 	.configure = codec_configure,
 	.start_output = codec_start_output,
 	.stop_output = codec_stop_output,
 	.set_property = codec_set_property,
 	.apply_properties = codec_apply_properties,
+#ifdef CONFIG_AUDIO_DMIC_SF32LB_AUDPLL
+	.start = codec_shared_start,
+	.stop = codec_shared_stop,
+#else
 	.start = codec_start,
 	.stop = codec_stop,
+#endif
 	.write = codec_write,
 	.register_done_callback = codec_register_done_callback,
 };
 
 #define SF32LB_AUDIO_CODEC_DEFINE(n)                                                               \
+	PINCTRL_DT_INST_DEFINE(n);                                                                 \
 	static const struct sf32lb_codec_driver_config config##n = {                               \
-		.codec = (AUDCODEC_TypeDef *)DT_INST_REG_ADDR(n),                                    \
+		.pcfg = PINCTRL_DT_INST_DEV_CONFIG_GET(n),                                         \
+		.codec = (AUDCODEC_TypeDef *)DT_INST_REG_ADDR(n),                                  \
 		.dma_tx = SF32LB_DMA_DT_INST_SPEC_GET_BY_NAME(n, tx),                              \
 		.dma_rx = SF32LB_DMA_DT_INST_SPEC_GET_BY_NAME(n, rx),                              \
 		.clock = SF32LB_CLOCK_DT_INST_SPEC_GET(n),                                         \
 		.pa_power_dt = GPIO_DT_SPEC_INST_GET(n, pa_power_gpios),                           \
+		.pa_startup_delay_ms = DT_INST_PROP(n, pa_startup_delay_ms),                       \
 	};                                                                                         \
                                                                                                    \
 	static struct sf32lb_audcodec_data data##n;                                                \
