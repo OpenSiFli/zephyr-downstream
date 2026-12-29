@@ -15,20 +15,57 @@
 #include <zephyr/kernel.h>
 #include <ll_pdm.h>
 
-#include "sf32lb_audpll.h"
+#include <zephyr/drivers/clock_control/sf32lb_audpll.h>
 
 /* One half contains 5 ms of stereo or 10 ms of mono at 16 kHz. */
 #define HALF_BYTES 320U
-#ifdef CONFIG_AUDIO_DMIC_SF32LB_AUDPLL
-#define PDM_CLK_HZ 3072000U
-#define PDM_CLK_DIV 16U
-#define PDM_SINC_RATE 96U
-#else
-#define PDM_CLK_HZ 2400000U
-#define PDM_CLK_DIV 4U
-#define PDM_SINC_RATE 75U
-#endif
 #define QUEUE_DEPTH 8
+
+struct pdm_rate_cfg {
+	uint32_t pcm_rate;
+	uint8_t clk_div;
+	uint8_t sinc_rate;
+	bool sinc_order4;
+	bool hbf1_gain;
+	bool hbf2_gain;
+	bool hbf2_bypass;
+	uint8_t pga_gain;
+};
+
+/* SF32LB57x: HBF1 always divides by two; HBF2 adds another /2 unless bypassed.
+ * The compensation filter coefficient set follows the SINC order.
+ */
+#ifdef CONFIG_AUDIO_DMIC_SF32LB_AUDPLL
+#define PDM_SOURCE_HZ 49152000U
+#else
+#define PDM_SOURCE_HZ 9600000U
+#endif
+
+static const struct pdm_rate_cfg pdm_rates[] = {
+	/* PCM Hz, div, SINC, order4, HBF1 gain, HBF2 gain, HBF2 bypass, PGA */
+#ifdef CONFIG_AUDIO_DMIC_SF32LB_AUDPLL
+	{ 8000, 16, 96, false, true,  false, false, 0x26},
+	{16000, 16, 96, false, true,  false, true,  0x26},
+	{32000, 16, 24, true,  true,  false, false, 0x2B},
+	{48000, 16, 16, true,  true,  true,  false, 0x3B},
+	{96000, 16, 16, true,  true,  false, true,  0x47},
+#else
+	{ 8000,  4, 75, false, true,  false, false, 0x26},
+	{16000,  4, 75, false, true,  false, true,  0x26},
+	{32000,  6, 25, true,  false, false, true,  0x26},
+	{48000,  4, 25, true,  false, false, true,  0x26},
+#endif
+};
+
+static const struct pdm_rate_cfg *pdm_find_rate(uint32_t pcm_rate)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(pdm_rates); i++) {
+		if (pdm_rates[i].pcm_rate == pcm_rate) {
+			return &pdm_rates[i];
+		}
+	}
+	return NULL;
+}
 
 #ifdef CONFIG_DCACHE
 BUILD_ASSERT(HALF_BYTES % CONFIG_DCACHE_LINE_SIZE == 0);
@@ -39,6 +76,7 @@ struct pdm_config {
 	const struct pinctrl_dev_config *pins;
 	struct sf32lb_dma_dt_spec rx;
 	struct sf32lb_clock_dt_spec clock;
+	const struct device *audpll;
 	struct gpio_dt_spec supply;
 	uint32_t delay_us;
 };
@@ -54,6 +92,7 @@ struct pdm_data {
 	struct k_msgq ready;
 	struct pcm_block queue[QUEUE_DEPTH];
 	struct k_mem_slab *slab;
+	const struct pdm_rate_cfg *rate;
 	uint8_t *partial;
 	size_t used;
 	size_t size;
@@ -129,6 +168,8 @@ static void rx_done(const struct device *dma, void *arg, uint32_t channel, int s
 static int pdm_configure(const struct device *dev, struct dmic_cfg *req)
 {
 	struct pdm_data *data = dev->data;
+	const struct pdm_rate_cfg *rate;
+	uint32_t pdm_clk;
 	struct pcm_stream_cfg *s;
 	struct pdm_chan_cfg *ch;
 	uint32_t map = dmic_build_channel_map(0, 0, PDM_CHAN_LEFT);
@@ -143,10 +184,15 @@ static int pdm_configure(const struct device *dev, struct dmic_cfg *req)
 	} else if (ch->req_num_chan != 1) {
 		return -ENOTSUP;
 	}
+	rate = pdm_find_rate(s->pcm_rate);
+	if (!rate) {
+		return -ENOTSUP;
+	}
+	pdm_clk = PDM_SOURCE_HZ / rate->clk_div;
 	if (ch->req_chan_map_lo != map || ch->req_chan_map_hi || s->pcm_width != 16 ||
-	    s->pcm_rate != 16000 || s->gain_db || req->io.pdm_clk_pol || req->io.pdm_data_pol ||
-	    req->io.pdm_clk_skew || req->io.min_pdm_clk_freq > PDM_CLK_HZ ||
-	    (req->io.max_pdm_clk_freq && req->io.max_pdm_clk_freq < PDM_CLK_HZ) ||
+	    s->gain_db || req->io.pdm_clk_pol || req->io.pdm_data_pol ||
+	    req->io.pdm_clk_skew || req->io.min_pdm_clk_freq > pdm_clk ||
+	    (req->io.max_pdm_clk_freq && req->io.max_pdm_clk_freq < pdm_clk) ||
 	    req->io.min_pdm_clk_dc > 50 ||
 	    (req->io.max_pdm_clk_dc && req->io.max_pdm_clk_dc < 50)) {
 		return -ENOTSUP;
@@ -161,6 +207,7 @@ static int pdm_configure(const struct device *dev, struct dmic_cfg *req)
 		k_mutex_unlock(&data->lock);
 		return -EBUSY;
 	}
+	data->rate = rate;
 	data->size = s->block_size;
 	data->slab = s->mem_slab;
 	data->stereo = ch->req_num_chan == 2;
@@ -172,31 +219,26 @@ static int pdm_configure(const struct device *dev, struct dmic_cfg *req)
 	return 0;
 }
 
-static void setup_pdm(PDM_TypeDef *pdm, bool stereo)
+static void setup_pdm(PDM_TypeDef *pdm, const struct pdm_rate_cfg *rate, bool stereo)
 {
 	ll_pdm_disable(pdm);
 	ll_pdm_disable_same_edge(pdm);
 	ll_pdm_disable_swap(pdm);
 	ll_pdm_disable_synergy(pdm);
-	/* XTAL: 9.6 MHz / 4 / 75 / 2; AUDPLL: 49.152 MHz / 16 / 96 / 2. */
-#ifdef CONFIG_AUDIO_DMIC_SF32LB_AUDPLL
-	ll_pdm_select_clock(pdm, 1U);
-#else
-	ll_pdm_select_clock(pdm, 0U);
-#endif
-	ll_pdm_set_clock_div(pdm, PDM_CLK_DIV);
-	ll_pdm_set_sinc_order(pdm, 0);
-	ll_pdm_set_sinc_rate(pdm, PDM_SINC_RATE);
+	ll_pdm_select_clock(pdm, IS_ENABLED(CONFIG_AUDIO_DMIC_SF32LB_AUDPLL));
+	ll_pdm_set_clock_div(pdm, rate->clk_div);
+	ll_pdm_set_sinc_order(pdm, rate->sinc_order4);
+	ll_pdm_set_sinc_rate(pdm, rate->sinc_rate);
 	ll_pdm_set_comp_filter_bypass(pdm, 0);
-	ll_pdm_set_comp_filter_coeff_sel(pdm, 0);
-	ll_pdm_set_hbf1_gain_enable(pdm, 1);
+	ll_pdm_set_comp_filter_coeff_sel(pdm, rate->sinc_order4);
+	ll_pdm_set_hbf1_gain_enable(pdm, rate->hbf1_gain);
 	ll_pdm_set_hbf1_bypass(pdm, 0);
-	ll_pdm_set_hbf2_gain_enable(pdm, 0);
-	ll_pdm_set_hbf2_bypass(pdm, 1);
+	ll_pdm_set_hbf2_gain_enable(pdm, rate->hbf2_gain);
+	ll_pdm_set_hbf2_bypass(pdm, rate->hbf2_bypass);
 	ll_pdm_set_hpf_coeff(pdm, 7);
 	ll_pdm_hpf_enable(pdm);
-	ll_pdm_set_pga_gain_l(pdm, 0x26);
-	ll_pdm_set_pga_gain_r(pdm, 0x26);
+	ll_pdm_set_pga_gain_l(pdm, rate->pga_gain);
+	ll_pdm_set_pga_gain_r(pdm, rate->pga_gain);
 	ll_pdm_set_byte_trunc(pdm, 1);
 	ll_pdm_clear_flag_overflow_l(pdm);
 	ll_pdm_clear_flag_overflow_r(pdm);
@@ -245,13 +287,13 @@ static int pdm_start(const struct device *dev)
 		return ret;
 	}
 	if (IS_ENABLED(CONFIG_AUDIO_DMIC_SF32LB_AUDPLL)) {
-		ret = sf32lb_audpll_pdm_get();
+		ret = clock_control_on(cfg->audpll, SF32LB_AUDPLL_OUTPUT);
 		if (ret < 0) {
 			(void)sf32lb_clock_control_off_dt(&cfg->clock);
 			return ret;
 		}
 	}
-	setup_pdm(cfg->regs, data->stereo);
+	setup_pdm(cfg->regs, data->rate, data->stereo);
 	sf32lb_dma_config_init_dt(&cfg->rx, &dma);
 	ret = sf32lb_dma_config_dt(&cfg->rx, &dma);
 	if (!ret) {
@@ -282,7 +324,7 @@ static int pdm_start(const struct device *dev)
 	}
 clock_off:
 	if (IS_ENABLED(CONFIG_AUDIO_DMIC_SF32LB_AUDPLL)) {
-		sf32lb_audpll_pdm_put();
+		(void)clock_control_off(cfg->audpll, SF32LB_AUDPLL_OUTPUT);
 	}
 	(void)sf32lb_clock_control_off_dt(&cfg->clock);
 	return ret;
@@ -316,7 +358,7 @@ static int pdm_stop(const struct device *dev)
 		ret = ret ? ret : err;
 	}
 	if (IS_ENABLED(CONFIG_AUDIO_DMIC_SF32LB_AUDPLL)) {
-		sf32lb_audpll_pdm_put();
+		(void)clock_control_off(cfg->audpll, SF32LB_AUDPLL_OUTPUT);
 	}
 	err = sf32lb_clock_control_off_dt(&cfg->clock);
 	return ret ? ret : err;
@@ -337,6 +379,7 @@ static int pdm_trigger(const struct device *dev, enum dmic_trigger cmd)
 		ret = pdm_stop(dev);
 		if (cmd == DMIC_TRIGGER_RESET) {
 			data->slab = NULL;
+			data->rate = NULL;
 		}
 		break;
 	default:
@@ -379,6 +422,9 @@ static int pdm_init(const struct device *dev)
 	struct pdm_data *data = dev->data;
 	int ret;
 
+	if (IS_ENABLED(CONFIG_AUDIO_DMIC_SF32LB_AUDPLL) && !device_is_ready(cfg->audpll)) {
+		return -ENODEV;
+	}
 	if (!sf32lb_dma_is_ready_dt(&cfg->rx) || !sf32lb_clock_is_ready_dt(&cfg->clock) ||
 	    (cfg->supply.port && !gpio_is_ready_dt(&cfg->supply))) {
 		return -ENODEV;
@@ -398,6 +444,13 @@ static DEVICE_API(dmic, pdm_api) = {
 	.read = pdm_read,
 };
 
+#ifdef CONFIG_AUDIO_DMIC_SF32LB_AUDPLL
+#define PDM_CHECK_PLL(n)                                                                          \
+	BUILD_ASSERT(DT_PROP(DT_INST_CLOCKS_CTLR_BY_NAME(n, audio), clock_frequency) ==            \
+		     PDM_SOURCE_HZ, "PDM requires a 49.152 MHz AUDPLL");
+DT_INST_FOREACH_STATUS_OKAY(PDM_CHECK_PLL)
+#endif
+
 #define PDM_DEFINE(n)                                                                             \
 	PINCTRL_DT_INST_DEFINE(n);                                                                \
 	static struct pdm_data data_##n;                                                          \
@@ -405,6 +458,8 @@ static DEVICE_API(dmic, pdm_api) = {
 		.regs = (PDM_TypeDef *)DT_INST_REG_ADDR(n),                                       \
 		.pins = PINCTRL_DT_INST_DEV_CONFIG_GET(n),                                        \
 		.rx = SF32LB_DMA_DT_INST_SPEC_GET_BY_NAME(n, rx),                                 \
+		.audpll = COND_CODE_1(CONFIG_AUDIO_DMIC_SF32LB_AUDPLL,                            \
+			(DEVICE_DT_GET(DT_INST_CLOCKS_CTLR_BY_NAME(n, audio))), (NULL)),         \
 		.clock = SF32LB_CLOCK_DT_INST_SPEC_GET(n),                                        \
 		.supply = GPIO_DT_SPEC_INST_GET_OR(n, supply_gpios, {0}),                         \
 		.delay_us = DT_INST_PROP(n, startup_delay_us),                                    \

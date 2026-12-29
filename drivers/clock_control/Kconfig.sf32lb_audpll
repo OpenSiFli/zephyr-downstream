@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config CLOCK_CONTROL_SF32LB_AUDPLL
+	bool "SiFli SF32LB audio PLL"
+	depends on DT_HAS_SIFLI_SF32LB_AUDPLL_ENABLED
+	help
+	  Manage the shared audio PLL and analog references in AUDCODEC.
