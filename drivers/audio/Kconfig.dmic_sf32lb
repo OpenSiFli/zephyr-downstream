@@ -13,8 +13,11 @@ config AUDIO_DMIC_SF32LB
 
 config AUDIO_DMIC_SF32LB_AUDPLL
 	bool "Use the shared audio PLL for PDM capture"
-	depends on AUDIO_DMIC_SF32LB && AUDIO_CODEC_SF32LB
-	default y
+	depends on AUDIO_DMIC_SF32LB && CLOCK_CONTROL
+	depends on DT_HAS_SIFLI_SF32LB_AUDPLL_ENABLED
+	select CLOCK_CONTROL_SF32LB_AUDPLL
 	help
-	  Generate a 3.072 MHz PDM clock from the codec's 49.152 MHz PLL.
-	  When disabled, use the 2.4 MHz crystal-derived clock instead.
+	  Generate a 3.072 MHz PDM clock from the shared 49.152 MHz PLL.
+	  Both sources support 8, 16, 32 and 48 kHz PCM. Only the PLL
+	  supports 96 kHz. When disabled, the crystal-derived PDM clock
+	  is 1.6 MHz at 32 kHz and 2.4 MHz at the other supported rates.

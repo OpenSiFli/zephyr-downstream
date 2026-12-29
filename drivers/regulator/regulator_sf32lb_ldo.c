@@ -100,15 +100,27 @@ static int regulator_sf32lb_init(const struct device *dev)
 static const struct sf32lb_ldo_desc sf32lb_ldo_descs[] = {
 	{
 		.enable_mask = PMUC_PERI_LDO_EN_LDO18_Msk,
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+		.pd_mask = PMUC_PERI_LDO_LDO18_PD_VOUT_Msk,
+#else
 		.pd_mask = PMUC_PERI_LDO_LDO18_PD_Msk,
+#endif
 	},
 	{
 		.enable_mask = PMUC_PERI_LDO_EN_VDD33_LDO2_Msk,
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+		.pd_mask = PMUC_PERI_LDO_VDD33_LDO2_PD_VOUT_Msk,
+#else
 		.pd_mask = PMUC_PERI_LDO_VDD33_LDO2_PD_Msk,
+#endif
 	},
 	{
 		.enable_mask = PMUC_PERI_LDO_EN_VDD33_LDO3_Msk,
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+		.pd_mask = PMUC_PERI_LDO_VDD33_LDO3_PD_VOUT_Msk,
+#else
 		.pd_mask = PMUC_PERI_LDO_VDD33_LDO3_PD_Msk,
+#endif
 	},
 };
 

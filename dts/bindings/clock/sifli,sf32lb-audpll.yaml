@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  SiFli SF32LB shared audio PLL. The parent node provides the AUDCODEC
+  register block. The pclk input gates register access, not the PLL output.
+  Output 0 is shared by AUDCODEC, AUDPRC, PDM and I2S. The clock
+  specifier identifies the output, not its frequency.
+
+compatible: "sifli,sf32lb-audpll"
+
+include: [base.yaml, clock-controller.yaml]
+
+properties:
+  "#clock-cells":
+    const: 1
+  clock-frequency:
+    type: int
+    required: true
+    enum: [49152000, 45158400, 48000000, 44100000]
+    description: |
+      Fixed PLL output frequency in Hz, before peripheral dividers.
+      All consumers must use compatible dividers. The output frequency
+      cannot be changed at runtime, even when the PLL is powered down.
+
+      The SiFli SDK divider configurations map PLL frequencies (Hz) to
+      peripherals and PCM sample rates (kHz) as follows:
+
+        49152000: I2S at 8, 12, 16, 24, 32 or 48 kHz;
+                  PDM at 8, 16, 32, 48 or 96 kHz.
+        45158400: I2S at 11.025, 22.05 or 44.1 kHz.
+        48000000: AUDCODEC and AUDPRC at 8, 12, 16, 24, 32 or 48 kHz.
+        44100000: AUDCODEC and AUDPRC at 11.025, 22.05 or 44.1 kHz.
+
+      These are reference configurations, not a guarantee of Zephyr driver
+      support. The 48000000 Hz PLL output is distinct from the 48 MHz
+      crystal. For example, AUDCODEC can use the crystal at 16 kHz while
+      PDM uses the 49152000 Hz PLL output.
+  clocks:
+    required: true
+  clock-names:
+    required: true
+    const: ["pclk"]
+
+clock-cells:
+  - id

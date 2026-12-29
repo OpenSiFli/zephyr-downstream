@@ -3,6 +3,8 @@
 
 config AUDIO_CODEC_SF32LB
 	bool "sf32lb audio codec"
+	depends on CLOCK_CONTROL && DT_HAS_SIFLI_SF32LB_AUDPLL_ENABLED
+	select CLOCK_CONTROL_SF32LB_AUDPLL
 	select DMA
 	default y
 	depends on DT_HAS_SIFLI_SF32LB_AUDCODEC_ENABLED

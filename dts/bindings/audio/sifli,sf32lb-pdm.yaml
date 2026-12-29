@@ -7,8 +7,19 @@ include: [base.yaml, pinctrl-device.yaml]
 properties:
   reg:
     required: true
+  interrupts:
+    required: true
   clocks:
     required: true
+    description: |
+      The first clock gates register access through the RCC. The other
+      two clocks are alternative sources for the PDM sampling clock:
+      the shared audio PLL and the high-speed crystal. On SF32LB57x,
+      the crystal path supplies 9.6 MHz to the programmable PDM divider,
+      not the full 48 MHz of the upstream HXT48 oscillator.
+  clock-names:
+    required: true
+    const: ["pclk", "audio", "xtal"]
   pinctrl-0:
     required: true
   pinctrl-names:

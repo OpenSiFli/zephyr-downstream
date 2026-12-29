@@ -135,6 +135,30 @@ static void mpi_delay_us(uint32_t us)
 	k_busy_wait(us);
 }
 
+/*
+ * SF32LB57x has no DCR.FIXLAT or DCR.DQSE fields. The MPI derives
+ * their behavior from the selected protocol; PSRAM mode writes are unchanged.
+ */
+static inline void mpi_set_fixed_latency(MPI_TypeDef *mpi, uint32_t enable)
+{
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+	ARG_UNUSED(mpi);
+	ARG_UNUSED(enable);
+#else
+	ll_mpi_set_fixed_latency(mpi, enable);
+#endif
+}
+
+static inline void mpi_set_dqs(MPI_TypeDef *mpi, uint32_t enable)
+{
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+	ARG_UNUSED(mpi);
+	ARG_UNUSED(enable);
+#else
+	ll_mpi_set_dqs(mpi, enable);
+#endif
+}
+
 static int mpi_wait_complete(MPI_TypeDef *mpi)
 {
 	int retries = 10000;
@@ -160,6 +184,61 @@ static void mpi_qspi_init(const struct device *dev)
 	ll_mpi_set_ahb_alt_bytes(mpi, 0xFFU);
 }
 
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+static int mpi_calibrate_delay(const struct device *dev, uint32_t freq)
+{
+	const struct memc_sf32lb_mpi_opi_psram_config *cfg = dev->config;
+	struct memc_sf32lb_mpi_opi_psram_data *data = dev->data;
+	MPI_TypeDef *mpi = cfg->mpi;
+	const uint32_t max_taps = 128U;
+	const uint32_t sck_offset = 5U;
+	uint32_t low, high, half_window;
+
+	/* The PSRAM clock is half the MPI clock with the prescaler at 1. */
+	ll_mpi_set_clock_div(mpi, 1U);
+	ll_mpi_set_sck_invert(mpi, 0U);
+	if (freq / 2U <= 24000000U) {
+		data->sck_delay = 0x1FU;
+		data->dqs_delay = 0x1FU;
+		return 0;
+	}
+
+	/* Find a low-to-high transition in CALRR.CSMP. */
+	ll_mpi_set_dqs_delay(mpi, 0U);
+	ll_mpi_calibration_enable(mpi);
+	for (low = 0U; low < max_taps; low++) {
+		ll_mpi_set_sck_delay(mpi, low);
+		mpi_delay_us(10U);
+		if (ll_mpi_get_calibration_clk_phase(mpi) == 0U) {
+			break;
+		}
+	}
+
+	for (high = low + 1U; high < max_taps; high++) {
+		ll_mpi_set_sck_delay(mpi, high);
+		mpi_delay_us(10U);
+		if (ll_mpi_get_calibration_clk_phase(mpi) == 1U) {
+			break;
+		}
+	}
+	ll_mpi_calibration_disable(mpi);
+	if (high >= max_taps) {
+		LOG_ERR("MPI calibration: no low-to-high transition");
+		return -ETIMEDOUT;
+	}
+
+	half_window = (high - low) / 2U;
+	if (half_window < sck_offset) {
+		LOG_ERR("MPI calibration: sampling window too narrow");
+		return -EINVAL;
+	}
+
+	data->sck_delay = (uint8_t)(half_window - sck_offset);
+	data->dqs_delay = (uint8_t)half_window;
+	LOG_DBG("Calibration: sck=%u, dqs=%u", data->sck_delay, data->dqs_delay);
+	return 0;
+}
+#else
 static int mpi_calibrate_delay(const struct device *dev, uint32_t freq)
 {
 	const struct memc_sf32lb_mpi_opi_psram_config *cfg = dev->config;
@@ -220,6 +299,7 @@ static int mpi_calibrate_delay(const struct device *dev, uint32_t freq)
 
 	return 0;
 }
+#endif
 
 static void mpi_set_delays(const struct device *dev)
 {
@@ -514,7 +594,7 @@ static int mpi_set_fixlat_opi(const struct device *dev, uint32_t psram_freq)
 	data->reg_wr_latency = 1;
 
 	/* Set fixed latency in DCR */
-	ll_mpi_set_fixed_latency(cfg->mpi, 1U);
+	mpi_set_fixed_latency(cfg->mpi, 1U);
 
 	/* Configure MR0 and MR4 for Xccela OPI */
 	mr0 = (1U << 5) | (rlat_arr[r_lat / 2] << 2) | 1U;
@@ -553,7 +633,7 @@ static int mpi_set_fixlat_legacy(const struct device *dev, uint32_t psram_freq)
 	data->reg_rd_latency = 4; /* default */
 	data->reg_wr_latency = 0; /* default psram_freq < 166MHz */
 	/* Set fixed latency in DCR */
-	ll_mpi_set_fixed_latency(cfg->mpi, 1U);
+	mpi_set_fixed_latency(cfg->mpi, 1U);
 
 	/* MR0: fixed-latency + read latency + drive strength */
 	mr0 = (1U << 5) | (rd_lat << 2) | 3U;
@@ -609,7 +689,7 @@ static int mpi_set_fixlat_hyper(const struct device *dev, uint32_t psram_freq)
 	 * rd/wr latency (dummy cycles) is already set by set_dummy_latency()
 	 * with the shared Xccela OPI table and is used by mpi_configure_ahb_cmd().
 	 */
-	ll_mpi_set_fixed_latency(cfg->mpi, 1U);
+	mpi_set_fixed_latency(cfg->mpi, 1U);
 
 	return mpi_csr_write(dev, 0, cr0);
 }
@@ -766,7 +846,7 @@ static int memc_sf32lb_mpi_opi_psram_init(const struct device *dev)
 
 	/* Configure DCR: row boundary=7 (1KB), DQS per protocol */
 	ll_mpi_set_row_boundary_size(mpi, 7U);
-	ll_mpi_set_dqs(mpi, proto->dqs);
+	mpi_set_dqs(mpi, proto->dqs);
 
 	/* Set delay values */
 	mpi_set_delays(dev);

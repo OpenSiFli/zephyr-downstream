@@ -219,11 +219,31 @@
 			status = "disabled";
 		};
 
-		audcodec: audio-codec@50088000 {
-			compatible = "sifli,sf32lb-audcodec";
+		audio@50088000 {
+			compatible = "simple-mfd";
 			reg = <0x50088000 0x400>;
-			clocks = <&rcc_clk SF32LB52X_CLOCK_AUDCODEC>;
-			status = "disabled";
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges = <0 0x50088000 0x400>;
+
+			/* The PLL shares the AUDCODEC register block and bus gate. */
+			audpll: clock-controller {
+				compatible = "sifli,sf32lb-audpll";
+				#clock-cells = <1>;
+				clock-frequency = <49152000>;
+				clocks = <&rcc_clk SF32LB52X_CLOCK_AUDCODEC>;
+				clock-names = "pclk";
+				status = "okay";
+			};
+
+			audcodec: audio-codec@0 {
+				compatible = "sifli,sf32lb-audcodec";
+				reg = <0 0x400>;
+				clocks = <&rcc_clk SF32LB52X_CLOCK_AUDCODEC>, <&audpll 0>,
+					 <&hxt48>;
+				clock-names = "pclk", "audio", "xtal";
+				status = "disabled";
+			};
 		};
 
 		tsen: tsen@50089000 {
