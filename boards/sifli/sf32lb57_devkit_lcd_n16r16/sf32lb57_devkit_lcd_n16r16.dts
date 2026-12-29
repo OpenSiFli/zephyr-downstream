@@ -57,26 +57,32 @@
 		};
 	};
 
-	/*
-	 * PA26 is not a LED on this board: it is the DPI_G6 line of the RGB
-	 * panel connector. It is used as a placeholder led0 so the generic
-	 * blinky-style samples and the LED API can be exercised while the DPI
-	 * display driver is still missing. The real LED1..LED3 (red/green/blue)
-	 * hang off AW9523B P1_1..P1_3 and are not described here.
-	 */
 	leds {
 		compatible = "gpio-leds";
 
-		led0: led0 {
-			label = "LED0";
-			gpios = <&gpioa_00_31 26 GPIO_ACTIVE_HIGH>;
+		led0: led-0 {
+			label = "LED1 red";
+			gpios = <&aw9523b_gpio 9 GPIO_ACTIVE_LOW>;
+		};
+
+		led1: led-1 {
+			label = "LED2 green";
+			gpios = <&aw9523b_gpio 10 GPIO_ACTIVE_LOW>;
+		};
+
+		led2: led-2 {
+			label = "LED3 blue";
+			gpios = <&aw9523b_gpio 11 GPIO_ACTIVE_LOW>;
 		};
 	};
 
 	aliases {
 		codec0 = &audcodec;
+		dmic0 = &pdm1;
 		flash-test-partition = &lfs_partition;
 		led0 = &led0;
+		led1 = &led1;
+		led2 = &led2;
 		sw0 = &key1;
 		sw1 = &key2;
 		sw2 = &key3;
@@ -238,12 +244,44 @@
 	pinctrl-names = "default";
 };
 
+&i2c1 {
+	pinctrl-0 = <&i2c1_default>;
+	pinctrl-names = "default";
+	clock-frequency = <I2C_BITRATE_STANDARD>;
+	status = "okay";
+
+	/* U11: AD1 tied to GND, AD0 tied to VDD_3V3. */
+	aw9523b: gpio-expander@59 {
+		compatible = "awinic,aw9523b";
+		reg = <0x59>;
+
+		aw9523b_gpio: gpio-controller {
+			compatible = "awinic,aw9523b-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <16>;
+			port0-push-pull;
+		};
+	};
+};
+
+dmic_dev: &pdm1 {
+	pinctrl-0 = <&pdm1_default>;
+	pinctrl-names = "default";
+	dmas = <&dmac 2 SF32LB57X_DMA_REQ_PDM1_L SF32LB_DMA_PL_HIGH>;
+	dma-names = "rx";
+	supply-gpios = <&aw9523b_gpio 4 GPIO_ACTIVE_HIGH>;
+	startup-delay-us = <5000>;
+	status = "okay";
+};
+
 &audcodec {
 	dmas = <&dmac 1 SF32LB57X_DMA_REQ_AUDAC_CH0 SF32LB_DMA_PL_HIGH>,
-			  <&dmac 4 SF32LB57X_DMA_REQ_AUDADC_CH0 SF32LB_DMA_PL_HIGH>;
+	       <&dmac 4 SF32LB57X_DMA_REQ_AUDADC_CH0 SF32LB_DMA_PL_HIGH>;
 	dma-names = "tx", "rx";
-	pa-power-gpios = <&gpioa_00_31 10 GPIO_ACTIVE_HIGH>;
-	status = "disabled";
+	pa-power-gpios = <&aw9523b_gpio 5 GPIO_ACTIVE_HIGH>;
+	pa-startup-delay-ms = <100>;
+	status = "okay";
 };
 
 &iwdt {

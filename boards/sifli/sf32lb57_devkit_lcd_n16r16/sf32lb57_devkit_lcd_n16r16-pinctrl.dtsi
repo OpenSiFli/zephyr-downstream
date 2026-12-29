@@ -34,7 +34,8 @@
 	 */
 	i2c1_default: i2c1_default {
 		group1 {
-			pinmux = <PA46_I2C1_SCL>, <PA45_I2C1_SDA>;
+			pinmux = <SF32LB57X_PINMUX_MATRIX(22, I2C1_SCL)>,
+				 <SF32LB57X_PINMUX_MATRIX(23, I2C1_SDA)>;
 			input-enable;
 		};
 	};
@@ -67,7 +68,20 @@
 		};
 	};
 
+	pdm1_default: pdm1_default {
+		group1 {
+			pinmux = <SF32LB57X_PINMUX_MATRIX(56, PDM1_CLK)>;
+		};
+
+		group2 {
+			pinmux = <SF32LB57X_PINMUX_MATRIX(55, PDM1_DATA)>;
+			bias-pull-down;
+			input-enable;
+		};
+	};
+
 	/* PA34 is GPADC channel 6, the KEY-1..KEY-3 resistor divider input. */
+
 	gpadc_default: gpadc_default {
 		group1 {
 			pinmux = <PA34_GPADC_CH6>;

@@ -1,0 +1,19 @@
+sample:
+  name: DMIC to audio codec loopback
+  description: Record mono PCM from a digital microphone and play it through the DAC.
+tests:
+  sample.drivers.audio.dmic_codec:
+    tags:
+      - audio
+      - dmic
+      - codec
+    platform_allow:
+      - sf32lb57_devkit_lcd_n16r16
+    harness: console
+    harness_config:
+      type: multi_line
+      ordered: true
+      regex:
+        - "Recording left microphone"
+        - "Playing 64000 samples"
+        - "Loopback complete"

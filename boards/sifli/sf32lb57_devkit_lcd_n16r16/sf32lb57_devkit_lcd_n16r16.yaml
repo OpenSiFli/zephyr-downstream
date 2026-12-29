@@ -12,6 +12,7 @@ toolchain:
 supported:
   - adc
   - audio
+  - dmic
   - bluetooth
   - clock_control
   - crc

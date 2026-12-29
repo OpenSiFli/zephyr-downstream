@@ -479,6 +479,14 @@
 			status = "disabled";
 		};
 
+		pdm1: pdm@5009a000 {
+			compatible = "sifli,sf32lb-pdm";
+			reg = <0x5009a000 0x1000>;
+			interrupts = <82 0>;
+			clocks = <&rcc_clk SF32LB57X_CLOCK_PDM1>;
+			status = "disabled";
+		};
+
 		pdm2: pdm@5009b000 {
 			compatible = "sifli,sf32lb-pdm";
 			reg = <0x5009b000 0x1000>;
