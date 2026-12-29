@@ -21,6 +21,13 @@ properties:
   dma-names:
     required: true
 
+  pa-startup-delay-ms:
+    type: int
+    default: 10
+    description: |
+      Time to wait after enabling the power amplifier before unmuting
+      the DAC. The default matches the SF32LB52 DevKit LCD amplifier.
+
   pa-power-gpios:
     type: phandle-array
     description: |

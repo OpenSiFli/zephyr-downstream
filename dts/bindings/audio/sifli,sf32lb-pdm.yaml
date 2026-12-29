@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: SiFli SF32LB PDM microphone controller
+compatible: "sifli,sf32lb-pdm"
+include: [base.yaml, pinctrl-device.yaml]
+
+properties:
+  reg:
+    required: true
+  clocks:
+    required: true
+  pinctrl-0:
+    required: true
+  pinctrl-names:
+    required: true
+  dmas:
+    required: true
+    description: Left FIFO DMA request, also used for packed stereo samples.
+  dma-names:
+    required: true
+    description: Name of the receive DMA channel (rx).
+  supply-gpios:
+    type: phandle-array
+    description: GPIO enabling the microphone supply.
+  startup-delay-us:
+    type: int
+    default: 0
+    description: Microphone supply settling time before starting the PDM clock.

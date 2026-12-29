@@ -77,6 +77,7 @@
 
 	aliases {
 		codec0 = &audcodec;
+		dmic0 = &pdm1;
 		led0 = &led0;
 		led1 = &led1;
 		led2 = &led2;
@@ -230,16 +231,28 @@
 			gpio-controller;
 			#gpio-cells = <2>;
 			ngpios = <16>;
+			port0-push-pull;
 		};
 	};
 };
 
+dmic_dev: &pdm1 {
+	pinctrl-0 = <&pdm1_default>;
+	pinctrl-names = "default";
+	dmas = <&dmac 2 SF32LB57X_DMA_REQ_PDM1_L SF32LB_DMA_PL_HIGH>;
+	dma-names = "rx";
+	supply-gpios = <&aw9523b_gpio 4 GPIO_ACTIVE_HIGH>;
+	startup-delay-us = <5000>;
+	status = "okay";
+};
+
 &audcodec {
 	dmas = <&dmac 1 SF32LB57X_DMA_REQ_AUDAC_CH0 SF32LB_DMA_PL_HIGH>,
-			  <&dmac 4 SF32LB57X_DMA_REQ_AUDADC_CH0 SF32LB_DMA_PL_HIGH>;
+	       <&dmac 4 SF32LB57X_DMA_REQ_AUDADC_CH0 SF32LB_DMA_PL_HIGH>;
 	dma-names = "tx", "rx";
-	pa-power-gpios = <&gpioa_00_31 10 GPIO_ACTIVE_HIGH>;
-	status = "disabled";
+	pa-power-gpios = <&aw9523b_gpio 5 GPIO_ACTIVE_HIGH>;
+	pa-startup-delay-ms = <100>;
+	status = "okay";
 };
 
 &iwdt {
