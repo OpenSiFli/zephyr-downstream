@@ -6,6 +6,7 @@ config AUDIO_DMIC_SF32LB
 	depends on SOC_SERIES_SF32LB57X && DT_HAS_SIFLI_SF32LB_PDM_ENABLED
 	select DMA
 	select PINCTRL
+	select RESET
 	select GPIO
 	help
 	  Capture 16-bit PCM from one or two microphones on a shared PDM data line.

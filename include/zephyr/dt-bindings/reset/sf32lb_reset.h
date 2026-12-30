@@ -28,6 +28,7 @@
 #define SF32LB_RESET_SPI2           (21U)
 #define SF32LB_RESET_EXTDMA         (22U)
 #define SF32LB_RESET_PDM1           (25U)
+#define SF32LB_RESET_PDM2           (26U)
 #define SF32LB_RESET_I2C1           (27U)
 #define SF32LB_RESET_I2C2           (28U)
 #define SF32LB_RESET_PTC1           (31U)
