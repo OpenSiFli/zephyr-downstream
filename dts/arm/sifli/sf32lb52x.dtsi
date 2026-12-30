@@ -11,6 +11,7 @@
 #include <zephyr/dt-bindings/clock/sf32lb52x-clocks.h>
 #include <zephyr/dt-bindings/clock/sf32lb-pmuc-clocks.h>
 #include <zephyr/dt-bindings/pinctrl/sf32lb52x-pinctrl.h>
+#include <zephyr/dt-bindings/reset/sf32lb_reset.h>
 
 / {
 	cpus {
@@ -280,6 +281,16 @@
 			reg = <0x50096000 0x1000>;
 			clocks = <&rcc_clk SF32LB52X_CLOCK_SPI2>;
 			interrupts = <75 0>;
+			status = "disabled";
+		};
+
+		pdm1: pdm@5009a000 {
+			compatible = "sifli,sf32lb-pdm";
+			reg = <0x5009a000 0x1000>;
+			interrupts = <82 0>;
+			resets = <&rcc_rst SF32LB_RESET_PDM1>;
+			clocks = <&rcc_clk SF32LB52X_CLOCK_PDM1>, <&audpll 0>, <&hxt48>;
+			clock-names = "pclk", "audio", "xtal";
 			status = "disabled";
 		};
 

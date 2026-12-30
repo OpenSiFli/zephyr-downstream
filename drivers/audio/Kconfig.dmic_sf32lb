@@ -3,7 +3,8 @@
 config AUDIO_DMIC_SF32LB
 	bool "SiFli SF32LB PDM microphone controller"
 	default y
-	depends on SOC_SERIES_SF32LB57X && DT_HAS_SIFLI_SF32LB_PDM_ENABLED
+	depends on SOC_SERIES_SF32LB52X || SOC_SERIES_SF32LB57X
+	depends on DT_HAS_SIFLI_SF32LB_PDM_ENABLED
 	select DMA
 	select PINCTRL
 	select RESET
@@ -17,7 +18,7 @@ config AUDIO_DMIC_SF32LB_AUDPLL
 	depends on DT_HAS_SIFLI_SF32LB_AUDPLL_ENABLED
 	select CLOCK_CONTROL_SF32LB_AUDPLL
 	help
-	  Generate a 3.072 MHz PDM clock from the shared 49.152 MHz PLL.
-	  Both sources support 8, 16, 32 and 48 kHz PCM. Only the PLL
-	  supports 96 kHz. When disabled, the crystal-derived PDM clock
-	  is 1.6 MHz at 32 kHz and 2.4 MHz at the other supported rates.
+	  Use the shared 49.152 MHz PLL instead of the crystal. The PDM
+	  clock is 3.072 MHz with the PLL, except for 8 kHz PCM on
+	  SF32LB52x (1.024 MHz). Both sources support 8, 16, 32 and
+	  48 kHz PCM. Only the PLL supports 96 kHz.
