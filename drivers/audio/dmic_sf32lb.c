@@ -21,31 +21,54 @@
 
 LOG_MODULE_REGISTER(dmic_sf32lb, CONFIG_AUDIO_DMIC_LOG_LEVEL);
 
-/* One half contains 5 ms of stereo or 10 ms of mono at 16 kHz. */
-#define HALF_BYTES 320U
-#define QUEUE_DEPTH 8
+/* Each DMA half holds 160 PCM16 frames (10 ms at 16 kHz) in either mode. */
+#define HALF_BYTES_PER_CHANNEL 320U
+#define MAX_CHANNELS           2U
+#define QUEUE_DEPTH            8
 
 struct pdm_rate_cfg {
 	uint32_t pcm_rate;
 	uint8_t clk_div;
 	uint8_t sinc_rate;
 	bool sinc_order4;
+#ifdef CONFIG_SOC_SERIES_SF32LB52X
+	bool lpf_div4;
+#else
 	bool hbf1_gain;
 	bool hbf2_gain;
 	bool hbf2_bypass;
+#endif
 	uint8_t pga_gain;
 };
 
-/* SF32LB57x: HBF1 always divides by two; HBF2 adds another /2 unless bypassed.
- * The compensation filter coefficient set follows the SINC order.
- */
+#define PDM_AUDPLL_HZ 49152000U
 #ifdef CONFIG_AUDIO_DMIC_SF32LB_AUDPLL
-#define PDM_SOURCE_HZ 49152000U
+/* SF32LB52x divides the PLL by 16 before the programmable divider. */
+#define PDM_SOURCE_HZ (PDM_AUDPLL_HZ / (IS_ENABLED(CONFIG_SOC_SERIES_SF32LB52X) ? 16U : 1U))
 #else
 #define PDM_SOURCE_HZ 9600000U
 #endif
 
+/* Keep the sampling rate table aligned by column. */
+/* clang-format off */
 static const struct pdm_rate_cfg pdm_rates[] = {
+#ifdef CONFIG_SOC_SERIES_SF32LB52X
+	/* Match the 16 kHz AUDPLL level by compensating for SINC gain. */
+	/* PCM Hz, div, SINC, order4, LPF /4 (otherwise /2), PGA */
+#ifdef CONFIG_AUDIO_DMIC_SF32LB_AUDPLL
+	{ 8000, 3, 64, false, false, 0x3B},
+	{16000, 1, 96, false, false, 0x26},
+	{32000, 1, 48, false, false, 0x4A},
+	{48000, 1, 32, false, false, 0x5F},
+	{96000, 1,  8, true,  true,  0x78},
+#else
+	{ 8000, 4, 75, false, true,  0x33},
+	{16000, 6, 50, false, false, 0x48},
+	{32000, 6, 25, false, false, 0x6C},
+	{48000, 4, 25, true,  false, 0x28},
+#endif
+#else
+	/* SF32LB57x: HBF1 divides by two; HBF2 adds another /2 unless bypassed. */
 	/* PCM Hz, div, SINC, order4, HBF1 gain, HBF2 gain, HBF2 bypass, PGA */
 #ifdef CONFIG_AUDIO_DMIC_SF32LB_AUDPLL
 	{ 8000, 16, 96, false, true,  false, false, 0x26},
@@ -60,7 +83,9 @@ static const struct pdm_rate_cfg pdm_rates[] = {
 	{32000,  6, 25, true,  false, false, true,  0x34},
 	{48000,  4, 25, true,  false, false, true,  0x34},
 #endif
+#endif /* CONFIG_SOC_SERIES_SF32LB52X */
 };
+/* clang-format on */
 
 static const struct pdm_rate_cfg *pdm_find_rate(uint32_t pcm_rate)
 {
@@ -73,7 +98,7 @@ static const struct pdm_rate_cfg *pdm_find_rate(uint32_t pcm_rate)
 }
 
 #ifdef CONFIG_DCACHE
-BUILD_ASSERT(HALF_BYTES % CONFIG_DCACHE_LINE_SIZE == 0);
+BUILD_ASSERT(HALF_BYTES_PER_CHANNEL % CONFIG_DCACHE_LINE_SIZE == 0);
 #endif
 
 struct pdm_config {
@@ -103,7 +128,8 @@ enum pdm_channel_mode {
 };
 
 struct pdm_data {
-	uint8_t ring[2][HALF_BYTES] __aligned(32);
+	uint8_t ring[2 * HALF_BYTES_PER_CHANNEL * MAX_CHANNELS] __aligned(32);
+	size_t half_bytes;
 	struct k_mutex lock;
 	struct k_msgq ready;
 	struct pcm_block queue[QUEUE_DEPTH];
@@ -167,7 +193,7 @@ static void rx_done(const struct device *dma, void *arg, uint32_t channel, int s
 	const struct device *dev = arg;
 	struct pdm_data *data = dev->data;
 	uint8_t *src;
-	size_t left = HALF_BYTES;
+	size_t left;
 
 	if (!atomic_get(&data->active) || atomic_get(&data->error)) {
 		return;
@@ -181,8 +207,9 @@ static void rx_done(const struct device *dma, void *arg, uint32_t channel, int s
 	}
 
 	/* Never read the FIFO here: DMA has already consumed those samples. */
-	src = data->ring[status == DMA_STATUS_COMPLETE];
-	sys_cache_data_invd_range(src, HALF_BYTES);
+	left = data->half_bytes;
+	src = data->ring + (status == DMA_STATUS_COMPLETE ? data->half_bytes : 0U);
+	sys_cache_data_invd_range(src, data->half_bytes);
 	while (left > 0U) {
 		size_t n = MIN(left, data->size - data->used);
 
@@ -257,7 +284,8 @@ static int pdm_configure(const struct device *dev, struct dmic_cfg *req)
 	    (req->io.max_pdm_clk_dc && req->io.max_pdm_clk_dc < 50)) {
 		return -ENOTSUP;
 	}
-	if (!s->mem_slab || s->block_size < HALF_BYTES ||
+	/* Allow application blocks smaller than a stereo DMA half. */
+	if (!s->mem_slab || s->block_size < HALF_BYTES_PER_CHANNEL ||
 	    s->block_size > s->mem_slab->info.block_size ||
 	    s->block_size % (ch->req_num_chan * sizeof(int16_t))) {
 		return -EINVAL;
@@ -268,6 +296,7 @@ static int pdm_configure(const struct device *dev, struct dmic_cfg *req)
 		return -EBUSY;
 	}
 	data->rate = rate;
+	data->half_bytes = HALF_BYTES_PER_CHANNEL * ch->req_num_chan;
 	data->size = s->block_size;
 	data->slab = s->mem_slab;
 	data->mode = mode;
@@ -286,18 +315,28 @@ static void setup_pdm(PDM_TypeDef *pdm, const struct pdm_data *data)
 
 	ll_pdm_disable(pdm);
 	pdm_mask_overflow(pdm);
-	ll_pdm_disable_same_edge(pdm);
-	ll_pdm_disable_synergy(pdm);
 	ll_pdm_select_clock(pdm, IS_ENABLED(CONFIG_AUDIO_DMIC_SF32LB_AUDPLL));
 	ll_pdm_set_clock_div(pdm, rate->clk_div);
 	ll_pdm_set_sinc_order(pdm, rate->sinc_order4);
 	ll_pdm_set_sinc_rate(pdm, rate->sinc_rate);
+#ifdef CONFIG_SOC_SERIES_SF32LB52X
+	ll_pdm_set_shift(pdm, 0);
+	ll_pdm_lpf_enable(pdm);
+	if (rate->lpf_div4) {
+		ll_pdm_lpf_ds_enable(pdm);
+	} else {
+		ll_pdm_lpf_ds_disable(pdm);
+	}
+#else
+	ll_pdm_disable_same_edge(pdm);
+	ll_pdm_disable_synergy(pdm);
 	ll_pdm_set_comp_filter_bypass(pdm, 0);
 	ll_pdm_set_comp_filter_coeff_sel(pdm, rate->sinc_order4);
 	ll_pdm_set_hbf1_gain_enable(pdm, rate->hbf1_gain);
 	ll_pdm_set_hbf1_bypass(pdm, 0);
 	ll_pdm_set_hbf2_gain_enable(pdm, rate->hbf2_gain);
 	ll_pdm_set_hbf2_bypass(pdm, rate->hbf2_bypass);
+#endif
 	ll_pdm_set_hpf_coeff(pdm, 7);
 	ll_pdm_hpf_enable(pdm);
 	ll_pdm_set_pga_gain_l(pdm, rate->pga_gain);
@@ -399,7 +438,7 @@ static int pdm_start(const struct device *dev)
 	if (ret < 0) {
 		goto clock_off;
 	}
-	ret = sf32lb_dma_reload_dt(rx, fifo, (uintptr_t)data->ring, sizeof(data->ring));
+	ret = sf32lb_dma_reload_dt(rx, fifo, (uintptr_t)data->ring, 2U * data->half_bytes);
 	if (ret < 0) {
 		goto dma_stop;
 	}
@@ -410,7 +449,7 @@ static int pdm_start(const struct device *dev)
 		}
 		k_usleep(cfg->delay_us);
 	}
-	sys_cache_data_flush_and_invd_range(data->ring, sizeof(data->ring));
+	sys_cache_data_flush_and_invd_range(data->ring, 2U * data->half_bytes);
 	atomic_clear(&data->error);
 	atomic_set(&data->active, 1);
 	ret = sf32lb_dma_start_dt(rx);
@@ -607,7 +646,8 @@ static DEVICE_API(dmic, pdm_api) = {
 #ifdef CONFIG_AUDIO_DMIC_SF32LB_AUDPLL
 #define PDM_CHECK_PLL(n)                                                                           \
 	BUILD_ASSERT(DT_PROP(DT_INST_CLOCKS_CTLR_BY_NAME(n, audio), clock_frequency) ==            \
-		     PDM_SOURCE_HZ, "PDM requires a 49.152 MHz AUDPLL");
+			     PDM_AUDPLL_HZ,                                                        \
+		     "PDM requires a 49.152 MHz AUDPLL");
 DT_INST_FOREACH_STATUS_OKAY(PDM_CHECK_PLL)
 #endif
 

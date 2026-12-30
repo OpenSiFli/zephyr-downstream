@@ -17,9 +17,10 @@ properties:
     description: |
       The first clock gates register access through the RCC. The other
       two clocks are alternative sources for the PDM sampling clock:
-      the shared audio PLL and the high-speed crystal. On SF32LB57x,
-      the crystal path supplies 9.6 MHz to the programmable PDM divider,
-      not the full 48 MHz of the upstream HXT48 oscillator.
+      the shared audio PLL and the high-speed crystal. The crystal path
+      supplies 9.6 MHz to the programmable PDM divider. The PLL path
+      supplies 3.072 MHz on SF32LB52x and 49.152 MHz on SF32LB57x
+      when the shared PLL runs at 49.152 MHz.
   clock-names:
     required: true
     const: ["pclk", "audio", "xtal"]
