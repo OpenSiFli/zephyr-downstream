@@ -9,13 +9,17 @@
 #include <zephyr/audio/dmic.h>
 #include <zephyr/cache.h>
 #include <zephyr/drivers/clock_control/sf32lb.h>
+#include <zephyr/drivers/clock_control/sf32lb_audpll.h>
 #include <zephyr/drivers/dma/sf32lb.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/pinctrl.h>
+#include <zephyr/drivers/reset.h>
+#include <zephyr/irq.h>
 #include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
 #include <ll_pdm.h>
 
-#include <zephyr/drivers/clock_control/sf32lb_audpll.h>
+LOG_MODULE_REGISTER(dmic_sf32lb, CONFIG_AUDIO_DMIC_LOG_LEVEL);
 
 /* One half contains 5 ms of stereo or 10 ms of mono at 16 kHz. */
 #define HALF_BYTES 320U
@@ -50,10 +54,11 @@ static const struct pdm_rate_cfg pdm_rates[] = {
 	{48000, 16, 16, true,  true,  true,  false, 0x3B},
 	{96000, 16, 16, true,  true,  false, true,  0x47},
 #else
-	{ 8000,  4, 75, false, true,  false, false, 0x26},
-	{16000,  4, 75, false, true,  false, true,  0x26},
-	{32000,  6, 25, true,  false, false, true,  0x26},
-	{48000,  4, 25, true,  false, false, true,  0x26},
+	/* Match AUDPLL levels: compensate for SINC decimation and HBF1 gain. */
+	{ 8000,  4, 75, false, true,  false, false, 0x33},
+	{16000,  4, 75, false, true,  false, true,  0x33},
+	{32000,  6, 25, true,  false, false, true,  0x34},
+	{48000,  4, 25, true,  false, false, true,  0x34},
 #endif
 };
 
@@ -75,7 +80,11 @@ struct pdm_config {
 	PDM_TypeDef *regs;
 	const struct pinctrl_dev_config *pins;
 	struct sf32lb_dma_dt_spec rx;
+	struct sf32lb_dma_dt_spec rx_right;
 	struct sf32lb_clock_dt_spec clock;
+	struct reset_dt_spec reset;
+	void (*irq_config)(void);
+	unsigned int irq;
 	const struct device *audpll;
 	struct gpio_dt_spec supply;
 	uint32_t delay_us;
@@ -84,6 +93,13 @@ struct pdm_config {
 struct pcm_block {
 	void *ptr;
 	size_t size;
+};
+
+enum pdm_channel_mode {
+	PDM_MODE_LEFT,
+	PDM_MODE_RIGHT,
+	PDM_MODE_STEREO,
+	PDM_MODE_STEREO_SWAP,
 };
 
 struct pdm_data {
@@ -96,10 +112,17 @@ struct pdm_data {
 	uint8_t *partial;
 	size_t used;
 	size_t size;
-	bool stereo;
+	enum pdm_channel_mode mode;
+	bool reading;
 	atomic_t active;
 	atomic_t error;
 };
+
+static void pdm_mask_overflow(PDM_TypeDef *pdm)
+{
+	ll_pdm_mask_it_overflow_l(pdm);
+	ll_pdm_mask_it_overflow_r(pdm);
+}
 
 static void rx_error(const struct device *dev, int err)
 {
@@ -107,26 +130,50 @@ static void rx_error(const struct device *dev, int err)
 	struct pdm_data *data = dev->data;
 	struct pcm_block marker = {0};
 
+	/* The DMA and PDM interrupts can report the same capture failure. */
+	if (!atomic_cas(&data->error, 0, err)) {
+		return;
+	}
+	pdm_mask_overflow(cfg->regs);
 	ll_pdm_disable(cfg->regs);
-	atomic_set(&data->error, err);
+	LOG_ERR("%s: capture failed (%d)", dev->name, err);
 	/* Wake an outstanding read. STOP/RESET releases the DMA and supply in thread context. */
 	(void)k_msgq_put(&data->ready, &marker, K_NO_WAIT);
+}
+
+static void pdm_isr(const struct device *dev)
+{
+	const struct pdm_config *cfg = dev->config;
+	struct pdm_data *data = dev->data;
+	PDM_TypeDef *pdm = cfg->regs;
+	bool left = ll_pdm_is_active_flag_overflow_l(pdm);
+	bool right = ll_pdm_is_active_flag_overflow_r(pdm);
+
+	if (left) {
+		ll_pdm_clear_flag_overflow_l(pdm);
+	}
+	if (right) {
+		ll_pdm_clear_flag_overflow_r(pdm);
+	}
+	if (atomic_get(&data->active) && !atomic_get(&data->error) &&
+	    ((left && data->mode != PDM_MODE_RIGHT) || (right && data->mode != PDM_MODE_LEFT))) {
+		rx_error(dev, -EOVERFLOW);
+		LOG_ERR("%s: FIFO overflow (L=%d R=%d)", dev->name, left, right);
+	}
 }
 
 static void rx_done(const struct device *dma, void *arg, uint32_t channel, int status)
 {
 	const struct device *dev = arg;
 	struct pdm_data *data = dev->data;
-	const struct pdm_config *cfg = dev->config;
 	uint8_t *src;
 	size_t left = HALF_BYTES;
 
 	if (!atomic_get(&data->active) || atomic_get(&data->error)) {
 		return;
 	}
-	if (status < 0 || ll_pdm_is_active_flag_overflow_l(cfg->regs) ||
-	    (data->stereo && ll_pdm_is_active_flag_overflow_r(cfg->regs))) {
-		rx_error(dev, status < 0 ? status : -EOVERFLOW);
+	if (status < 0) {
+		rx_error(dev, status);
 		return;
 	}
 	if (status != DMA_STATUS_HALF_COMPLETE && status != DMA_STATUS_COMPLETE) {
@@ -167,31 +214,44 @@ static void rx_done(const struct device *dma, void *arg, uint32_t channel, int s
 
 static int pdm_configure(const struct device *dev, struct dmic_cfg *req)
 {
+	const struct pdm_config *cfg = dev->config;
 	struct pdm_data *data = dev->data;
+	enum pdm_channel_mode mode;
 	const struct pdm_rate_cfg *rate;
 	uint32_t pdm_clk;
 	struct pcm_stream_cfg *s;
 	struct pdm_chan_cfg *ch;
-	uint32_t map = dmic_build_channel_map(0, 0, PDM_CHAN_LEFT);
+	const uint32_t left = dmic_build_channel_map(0, 0, PDM_CHAN_LEFT);
+	const uint32_t right = dmic_build_channel_map(0, 0, PDM_CHAN_RIGHT);
+	const uint32_t stereo = left | dmic_build_channel_map(1, 0, PDM_CHAN_RIGHT);
+	const uint32_t swapped = right | dmic_build_channel_map(1, 0, PDM_CHAN_LEFT);
+	uint32_t map;
 
 	if (!req || !req->streams || req->channel.req_num_streams != 1) {
 		return -EINVAL;
 	}
 	s = req->streams;
 	ch = &req->channel;
-	if (ch->req_num_chan == 2) {
-		map |= dmic_build_channel_map(1, 0, PDM_CHAN_RIGHT);
-	} else if (ch->req_num_chan != 1) {
+	map = ch->req_chan_map_lo;
+	if (ch->req_num_chan == 2 && map == stereo) {
+		mode = PDM_MODE_STEREO;
+	} else if (ch->req_num_chan == 2 && map == swapped) {
+		mode = PDM_MODE_STEREO_SWAP;
+	} else if (ch->req_num_chan == 1 && map == left) {
+		mode = PDM_MODE_LEFT;
+	} else if (ch->req_num_chan == 1 && map == right && cfg->rx_right.dev) {
+		mode = PDM_MODE_RIGHT;
+	} else {
 		return -ENOTSUP;
 	}
+
 	rate = pdm_find_rate(s->pcm_rate);
 	if (!rate) {
 		return -ENOTSUP;
 	}
 	pdm_clk = PDM_SOURCE_HZ / rate->clk_div;
-	if (ch->req_chan_map_lo != map || ch->req_chan_map_hi || s->pcm_width != 16 ||
-	    s->gain_db || req->io.pdm_clk_pol || req->io.pdm_data_pol ||
-	    req->io.pdm_clk_skew || req->io.min_pdm_clk_freq > pdm_clk ||
+	if (ch->req_chan_map_hi || s->pcm_width != 16 || s->gain_db || req->io.pdm_clk_pol ||
+	    req->io.pdm_data_pol || req->io.pdm_clk_skew || req->io.min_pdm_clk_freq > pdm_clk ||
 	    (req->io.max_pdm_clk_freq && req->io.max_pdm_clk_freq < pdm_clk) ||
 	    req->io.min_pdm_clk_dc > 50 ||
 	    (req->io.max_pdm_clk_dc && req->io.max_pdm_clk_dc < 50)) {
@@ -203,14 +263,15 @@ static int pdm_configure(const struct device *dev, struct dmic_cfg *req)
 		return -EINVAL;
 	}
 	k_mutex_lock(&data->lock, K_FOREVER);
-	if (atomic_get(&data->active)) {
+	if (atomic_get(&data->active) || data->reading) {
 		k_mutex_unlock(&data->lock);
 		return -EBUSY;
 	}
 	data->rate = rate;
 	data->size = s->block_size;
 	data->slab = s->mem_slab;
-	data->stereo = ch->req_num_chan == 2;
+	data->mode = mode;
+	LOG_DBG("%s: %u Hz, %u channels, map 0x%x", dev->name, s->pcm_rate, ch->req_num_chan, map);
 	ch->act_num_chan = ch->req_num_chan;
 	ch->act_num_streams = 1;
 	ch->act_chan_map_lo = map;
@@ -219,11 +280,13 @@ static int pdm_configure(const struct device *dev, struct dmic_cfg *req)
 	return 0;
 }
 
-static void setup_pdm(PDM_TypeDef *pdm, const struct pdm_rate_cfg *rate, bool stereo)
+static void setup_pdm(PDM_TypeDef *pdm, const struct pdm_data *data)
 {
+	const struct pdm_rate_cfg *rate = data->rate;
+
 	ll_pdm_disable(pdm);
+	pdm_mask_overflow(pdm);
 	ll_pdm_disable_same_edge(pdm);
-	ll_pdm_disable_swap(pdm);
 	ll_pdm_disable_synergy(pdm);
 	ll_pdm_select_clock(pdm, IS_ENABLED(CONFIG_AUDIO_DMIC_SF32LB_AUDPLL));
 	ll_pdm_set_clock_div(pdm, rate->clk_div);
@@ -242,26 +305,56 @@ static void setup_pdm(PDM_TypeDef *pdm, const struct pdm_rate_cfg *rate, bool st
 	ll_pdm_set_byte_trunc(pdm, 1);
 	ll_pdm_clear_flag_overflow_l(pdm);
 	ll_pdm_clear_flag_overflow_r(pdm);
-	ll_pdm_enable_left(pdm);
-	ll_pdm_unmask_dma_l(pdm);
-	if (stereo) {
+
+	if (data->mode == PDM_MODE_STEREO_SWAP) {
+		ll_pdm_swap_channels(pdm);
+	} else {
+		ll_pdm_disable_swap(pdm);
+	}
+
+	switch (data->mode) {
+	case PDM_MODE_LEFT:
+		ll_pdm_fifo_combine_disable(pdm);
+		ll_pdm_disable_stereo(pdm);
+		ll_pdm_enable_left(pdm);
+		ll_pdm_unmask_dma_l(pdm);
+		ll_pdm_disable_right(pdm);
+		ll_pdm_mask_dma_r(pdm);
+		break;
+	case PDM_MODE_RIGHT:
+		ll_pdm_fifo_combine_disable(pdm);
+		ll_pdm_disable_stereo(pdm);
+		ll_pdm_disable_left(pdm);
+		ll_pdm_mask_dma_l(pdm);
+		ll_pdm_enable_right(pdm);
+		ll_pdm_unmask_dma_r(pdm);
+		break;
+	case PDM_MODE_STEREO:
+	case PDM_MODE_STEREO_SWAP:
 		/* Both 16-bit channels are packed into each DATA_L word. */
 		ll_pdm_fifo_combine_enable(pdm);
 		ll_pdm_enable_stereo(pdm);
+		ll_pdm_enable_left(pdm);
+		ll_pdm_unmask_dma_l(pdm);
 		ll_pdm_enable_right(pdm);
 		ll_pdm_unmask_dma_r(pdm);
-	} else {
-		ll_pdm_fifo_combine_disable(pdm);
-		ll_pdm_disable_stereo(pdm);
-		ll_pdm_disable_right(pdm);
-		ll_pdm_mask_dma_r(pdm);
+		break;
 	}
+}
+
+static const struct sf32lb_dma_dt_spec *pdm_rx_dma(const struct pdm_config *cfg,
+						   enum pdm_channel_mode mode)
+{
+	return mode == PDM_MODE_RIGHT ? &cfg->rx_right : &cfg->rx;
 }
 
 static int pdm_start(const struct device *dev)
 {
 	const struct pdm_config *cfg = dev->config;
 	struct pdm_data *data = dev->data;
+	const struct sf32lb_dma_dt_spec *rx = pdm_rx_dma(cfg, data->mode);
+	uintptr_t fifo = data->mode == PDM_MODE_RIGHT ? (uintptr_t)&cfg->regs->DATA_R
+						      : (uintptr_t)&cfg->regs->DATA_L;
 	struct dma_block_config block = {
 		.source_addr_adj = DMA_ADDR_ADJ_NO_CHANGE,
 		.dest_addr_adj = DMA_ADDR_ADJ_INCREMENT,
@@ -282,6 +375,9 @@ static int pdm_start(const struct device *dev)
 	if (!data->slab || atomic_get(&data->active)) {
 		return -EINVAL;
 	}
+	if (data->reading) {
+		return -EBUSY;
+	}
 	ret = sf32lb_clock_control_on_dt(&cfg->clock);
 	if (ret < 0) {
 		return ret;
@@ -293,35 +389,53 @@ static int pdm_start(const struct device *dev)
 			return ret;
 		}
 	}
-	setup_pdm(cfg->regs, data->rate, data->stereo);
-	sf32lb_dma_config_init_dt(&cfg->rx, &dma);
-	ret = sf32lb_dma_config_dt(&cfg->rx, &dma);
-	if (!ret) {
-		ret = sf32lb_dma_reload_dt(&cfg->rx, (uintptr_t)&cfg->regs->DATA_L,
-					   (uintptr_t)data->ring, sizeof(data->ring));
-	}
+	ret = reset_line_toggle_dt(&cfg->reset);
 	if (ret < 0) {
 		goto clock_off;
+	}
+	setup_pdm(cfg->regs, data);
+	sf32lb_dma_config_init_dt(rx, &dma);
+	ret = sf32lb_dma_config_dt(rx, &dma);
+	if (ret < 0) {
+		goto clock_off;
+	}
+	ret = sf32lb_dma_reload_dt(rx, fifo, (uintptr_t)data->ring, sizeof(data->ring));
+	if (ret < 0) {
+		goto dma_stop;
 	}
 	if (cfg->supply.port) {
 		ret = gpio_pin_set_dt(&cfg->supply, 1);
 		if (ret < 0) {
-			goto clock_off;
+			goto dma_stop;
 		}
 		k_usleep(cfg->delay_us);
 	}
 	sys_cache_data_flush_and_invd_range(data->ring, sizeof(data->ring));
 	atomic_clear(&data->error);
 	atomic_set(&data->active, 1);
-	ret = sf32lb_dma_start_dt(&cfg->rx);
+	ret = sf32lb_dma_start_dt(rx);
 	if (!ret) {
-		ll_pdm_enable(cfg->regs);
+		unsigned int key = irq_lock();
+
+		if (!atomic_get(&data->error)) {
+			if (data->mode != PDM_MODE_RIGHT) {
+				ll_pdm_unmask_it_overflow_l(cfg->regs);
+			}
+			if (data->mode != PDM_MODE_LEFT) {
+				ll_pdm_unmask_it_overflow_r(cfg->regs);
+			}
+			irq_enable(cfg->irq);
+			ll_pdm_enable(cfg->regs);
+		}
+		irq_unlock(key);
 		return 0;
 	}
 	atomic_clear(&data->active);
 	if (cfg->supply.port) {
 		(void)gpio_pin_set_dt(&cfg->supply, 0);
 	}
+dma_stop:
+	(void)sf32lb_dma_stop_dt(rx);
 clock_off:
 	if (IS_ENABLED(CONFIG_AUDIO_DMIC_SF32LB_AUDPLL)) {
 		(void)clock_control_off(cfg->audpll, SF32LB_AUDPLL_OUTPUT);
@@ -340,8 +454,12 @@ static int pdm_stop(const struct device *dev)
 	if (!atomic_clear(&data->active)) {
 		return 0;
 	}
+	irq_disable(cfg->irq);
+	pdm_mask_overflow(cfg->regs);
 	ll_pdm_disable(cfg->regs);
-	ret = sf32lb_dma_stop_dt(&cfg->rx);
+	ll_pdm_clear_flag_overflow_l(cfg->regs);
+	ll_pdm_clear_flag_overflow_r(cfg->regs);
+	ret = sf32lb_dma_stop_dt(pdm_rx_dma(cfg, data->mode));
 	if (data->partial) {
 		k_mem_slab_free(data->slab, data->partial);
 		data->partial = NULL;
@@ -352,16 +470,28 @@ static int pdm_stop(const struct device *dev)
 			k_mem_slab_free(data->slab, block.ptr);
 		}
 	}
-	k_msgq_purge(&data->ready);
+	/* A registered reader may not have entered k_msgq_get() yet. Keep a
+	 * cancellation marker queued until it acknowledges this stop.
+	 */
+	if (data->reading) {
+		struct pcm_block cancel = {0};
+
+		(void)k_msgq_put(&data->ready, &cancel, K_NO_WAIT);
+	}
 	if (cfg->supply.port) {
 		err = gpio_pin_set_dt(&cfg->supply, 0);
 		ret = ret ? ret : err;
 	}
 	if (IS_ENABLED(CONFIG_AUDIO_DMIC_SF32LB_AUDPLL)) {
-		(void)clock_control_off(cfg->audpll, SF32LB_AUDPLL_OUTPUT);
+		err = clock_control_off(cfg->audpll, SF32LB_AUDPLL_OUTPUT);
+		ret = ret ? ret : err;
 	}
 	err = sf32lb_clock_control_off_dt(&cfg->clock);
-	return ret ? ret : err;
+	ret = ret ? ret : err;
+	if (ret < 0) {
+		LOG_ERR("%s: stop failed (%d)", dev->name, ret);
+	}
+	return ret;
 }
 
 static int pdm_trigger(const struct device *dev, enum dmic_trigger cmd)
@@ -373,6 +503,9 @@ static int pdm_trigger(const struct device *dev, enum dmic_trigger cmd)
 	switch (cmd) {
 	case DMIC_TRIGGER_START:
 		ret = pdm_start(dev);
+		if (ret < 0) {
+			LOG_ERR("%s: start failed (%d)", dev->name, ret);
+		}
 		break;
 	case DMIC_TRIGGER_RESET:
 	case DMIC_TRIGGER_STOP:
@@ -394,26 +527,49 @@ static int pdm_read(const struct device *dev, uint8_t stream, void **buf, size_t
 {
 	struct pdm_data *data = dev->data;
 	struct pcm_block block;
+	struct k_mem_slab *slab;
 	int ret;
 
-	if (stream || !buf || !size || !atomic_get(&data->active)) {
+	if (stream || !buf || !size) {
 		return -EINVAL;
+	}
+	k_mutex_lock(&data->lock, K_FOREVER);
+	if (!atomic_get(&data->active)) {
+		ret = -EINVAL;
+		goto out;
+	}
+	if (data->reading) {
+		ret = -EBUSY;
+		goto out;
 	}
 	ret = atomic_get(&data->error);
 	if (ret) {
-		return ret;
+		goto out;
 	}
+	/* Reserve this stream until the read completes, even across RESET. */
+	slab = data->slab;
+	data->reading = true;
+	k_mutex_unlock(&data->lock);
 	ret = k_msgq_get(&data->ready, &block,
 			 timeout == SYS_FOREVER_MS ? K_FOREVER : K_MSEC(timeout));
-	if (ret < 0) {
-		return ret;
+	k_mutex_lock(&data->lock, K_FOREVER);
+	data->reading = false;
+	if (!atomic_get(&data->active)) {
+		/* STOP may race a successful dequeue or a timeout. */
+		k_msgq_purge(&data->ready);
+		if (!ret && block.ptr) {
+			k_mem_slab_free(slab, block.ptr);
+		}
+		ret = -ECANCELED;
+	} else if (!ret && !block.ptr) {
+		ret = atomic_get(&data->error);
+	} else if (!ret) {
+		*buf = block.ptr;
+		*size = block.size;
 	}
-	if (!block.ptr) {
-		return -EIO;
-	}
-	*buf = block.ptr;
-	*size = block.size;
-	return 0;
+out:
+	k_mutex_unlock(&data->lock);
+	return ret;
 }
 
 static int pdm_init(const struct device *dev)
@@ -425,10 +581,14 @@ static int pdm_init(const struct device *dev)
 	if (IS_ENABLED(CONFIG_AUDIO_DMIC_SF32LB_AUDPLL) && !device_is_ready(cfg->audpll)) {
 		return -ENODEV;
 	}
-	if (!sf32lb_dma_is_ready_dt(&cfg->rx) || !sf32lb_clock_is_ready_dt(&cfg->clock) ||
+	if (!device_is_ready(cfg->reset.dev) || !sf32lb_dma_is_ready_dt(&cfg->rx) ||
+	    (cfg->rx_right.dev && !sf32lb_dma_is_ready_dt(&cfg->rx_right)) ||
+	    !sf32lb_clock_is_ready_dt(&cfg->clock) ||
 	    (cfg->supply.port && !gpio_is_ready_dt(&cfg->supply))) {
 		return -ENODEV;
 	}
+	irq_disable(cfg->irq);
+	cfg->irq_config();
 	k_mutex_init(&data->lock);
 	k_msgq_init(&data->ready, (char *)data->queue, sizeof(struct pcm_block), QUEUE_DEPTH);
 	ret = pinctrl_apply_state(cfg->pins, PINCTRL_STATE_DEFAULT);
@@ -453,17 +613,26 @@ DT_INST_FOREACH_STATUS_OKAY(PDM_CHECK_PLL)
 
 #define PDM_DEFINE(n)                                                                              \
 	PINCTRL_DT_INST_DEFINE(n);                                                                 \
+	static void pdm_irq_config_##n(void)                                                       \
+	{                                                                                          \
+		IRQ_CONNECT(DT_INST_IRQN(n), DT_INST_IRQ(n, priority), pdm_isr,                    \
+			    DEVICE_DT_INST_GET(n), 0);                                             \
+	}                                                                                          \
 	static struct pdm_data data_##n;                                                           \
 	static const struct pdm_config cfg_##n = {                                                 \
+		.irq = DT_INST_IRQN(n),                                                            \
+		.irq_config = pdm_irq_config_##n,                                                  \
 		.regs = (PDM_TypeDef *)DT_INST_REG_ADDR(n),                                        \
 		.pins = PINCTRL_DT_INST_DEV_CONFIG_GET(n),                                         \
 		.rx = SF32LB_DMA_DT_INST_SPEC_GET_BY_NAME(n, rx),                                  \
-		.audpll = COND_CODE_1(CONFIG_AUDIO_DMIC_SF32LB_AUDPLL,                            \
-			(DEVICE_DT_GET(DT_INST_CLOCKS_CTLR_BY_NAME(n, audio))), (NULL)),         \
-		.clock = SF32LB_CLOCK_DT_INST_SPEC_GET(n),                                        \
-		.supply = GPIO_DT_SPEC_INST_GET_OR(n, supply_gpios, {0}),                         \
-		.delay_us = DT_INST_PROP(n, startup_delay_us),                                    \
-	};                                                                                        \
+		.rx_right = SF32LB_DMA_DT_INST_SPEC_GET_BY_NAME_OR(n, rx_right, {0}),              \
+		.audpll = COND_CODE_1(CONFIG_AUDIO_DMIC_SF32LB_AUDPLL,                             \
+			(DEVICE_DT_GET(DT_INST_CLOCKS_CTLR_BY_NAME(n, audio))), (NULL)),           \
+		.reset = RESET_DT_SPEC_INST_GET(n),                                                \
+		.clock = SF32LB_CLOCK_DT_INST_SPEC_GET(n),                                         \
+		.supply = GPIO_DT_SPEC_INST_GET_OR(n, supply_gpios, {0}),                          \
+		.delay_us = DT_INST_PROP(n, startup_delay_us),                                     \
+	};                                                                                         \
 	DEVICE_DT_INST_DEFINE(n, pdm_init, NULL, &data_##n, &cfg_##n, POST_KERNEL,                 \
 			      CONFIG_AUDIO_DMIC_INIT_PRIORITY, &pdm_api);
 

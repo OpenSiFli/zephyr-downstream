@@ -274,8 +274,9 @@
 dmic_dev: &pdm1 {
 	pinctrl-0 = <&pdm1_default>;
 	pinctrl-names = "default";
-	dmas = <&dmac 2 SF32LB57X_DMA_REQ_PDM1_L SF32LB_DMA_PL_HIGH>;
-	dma-names = "rx";
+	dmas = <&dmac 2 SF32LB57X_DMA_REQ_PDM1_L SF32LB_DMA_PL_HIGH>,
+	       <&dmac 2 SF32LB57X_DMA_REQ_PDM1_R SF32LB_DMA_PL_HIGH>;
+	dma-names = "rx", "rx-right";
 	supply-gpios = <&aw9523b_gpio 4 GPIO_ACTIVE_HIGH>;
 	startup-delay-us = <5000>;
 	status = "okay";

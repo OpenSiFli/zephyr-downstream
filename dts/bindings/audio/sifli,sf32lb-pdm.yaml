@@ -7,6 +7,9 @@ include: [base.yaml, pinctrl-device.yaml]
 properties:
   reg:
     required: true
+  resets:
+    type: phandle-array
+    required: true
   interrupts:
     required: true
   clocks:
@@ -26,10 +29,13 @@ properties:
     required: true
   dmas:
     required: true
-    description: Left FIFO DMA request, also used for packed stereo samples.
+    description: |
+      Left FIFO request for left mono and packed stereo, followed by an
+      optional right FIFO request for right mono. The requests are mutually
+      exclusive and may share a DMA channel.
   dma-names:
     required: true
-    description: Name of the receive DMA channel (rx).
+    description: Use rx for the left FIFO and rx-right for the optional right FIFO.
   supply-gpios:
     type: phandle-array
     description: GPIO enabling the microphone supply.

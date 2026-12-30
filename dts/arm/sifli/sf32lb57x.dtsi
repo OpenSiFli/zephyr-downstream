@@ -17,6 +17,7 @@
 #include <zephyr/dt-bindings/clock/sf32lb57x-clocks.h>
 #include <zephyr/dt-bindings/clock/sf32lb-pmuc-clocks.h>
 #include <zephyr/dt-bindings/pinctrl/sf32lb57x-pinctrl.h>
+#include <zephyr/dt-bindings/reset/sf32lb_reset.h>
 
 / {
 	cpus {
@@ -522,6 +523,7 @@
 			compatible = "sifli,sf32lb-pdm";
 			reg = <0x5009a000 0x1000>;
 			interrupts = <82 0>;
+			resets = <&rcc_rst SF32LB_RESET_PDM1>;
 			clocks = <&rcc_clk SF32LB57X_CLOCK_PDM1>, <&audpll 0>, <&hxt48>;
 			clock-names = "pclk", "audio", "xtal";
 			status = "disabled";
@@ -531,6 +533,7 @@
 			compatible = "sifli,sf32lb-pdm";
 			reg = <0x5009b000 0x1000>;
 			interrupts = <88 0>;
+			resets = <&rcc_rst SF32LB_RESET_PDM2>;
 			clocks = <&rcc_clk SF32LB57X_CLOCK_PDM2>, <&audpll 0>, <&hxt48>;
 			clock-names = "pclk", "audio", "xtal";
 			status = "disabled";
