@@ -1,46 +1,39 @@
 name: Manifest
+
 on:
-  pull_request_target:
+  pull_request:
 
 permissions:
   contents: read
 
 jobs:
-  contribs:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      pull-requests: write # to create/update pull request comments
+  manifest:
     name: Manifest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - name: Checkout the code
+      - name: Checkout PR
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: zephyrproject/zephyr
-          fetch-depth: 0
           persist-credentials: false
-
-      - name: west setup
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        working-directory: zephyrproject/zephyr
-        run: |
-          pip install -r scripts/requirements-west.txt --require-hashes
-          git config --global user.email "you@example.com"
-          git config --global user.name "Your Name"
-          west init -l . || true
-
-      - name: Manifest
-        uses: zephyrproject-rtos/action-manifest@ce3405bd7039ea968a2821cef3b88150e9415555
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          github-token: ${{ secrets.ZB_MANIFEST_GITHUB_TOKEN }}
-          manifest-path: 'west.yml'
-          checkout-path: 'zephyrproject/zephyr'
-          use-tree-checkout: 'true'
-          check-impostor-commits: 'true'
-          label-prefix: 'manifest-'
-          verbosity-level: '1'
-          labels: 'manifest'
-          dnm-labels: 'DNM (manifest)'
-          blobs-added-labels: 'Binary Blobs Added'
-          blobs-modified-labels: 'Binary Blobs Modified'
+          python-version: '3.12'
+      - name: Install west
+        run: pip install --require-hashes -r scripts/requirements-west.txt
+      - name: Prepare the two local west workspaces
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          git worktree add --detach "$RUNNER_TEMP/manifest-base/checkout" "$base"
+          west init -l "$RUNNER_TEMP/manifest-base/checkout"
+          west init -l .
+      - name: Validate manifest and changed revisions
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/ci/sifli/manifest.py "$RUNNER_TEMP/manifest-base/checkout/west.yml"
