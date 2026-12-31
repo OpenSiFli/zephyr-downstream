@@ -243,7 +243,7 @@ def cancel(signum, frame):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--board", required=True, choices=TARGETS)
     parser.add_argument(
         "--images", type=Path, required=True, help="Board directory of scenario HEX pairs"

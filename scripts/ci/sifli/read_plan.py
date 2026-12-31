@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 SiFli Technologies(Nanjing) Co., Ltd
 # SPDX-License-Identifier: Apache-2.0
 
 """Validate test_plan_v2 output before scheduling hosted Twister jobs."""

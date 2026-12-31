@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 SiFli Technologies(Nanjing) Co., Ltd
 # SPDX-License-Identifier: Apache-2.0
 
 """Build required SiFli scenarios from the Zephyr repository root."""
@@ -86,7 +87,7 @@ def build(board, scenario, sha):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
         "--hil-sha", type=str, help="Build LCD images with a source-specific banner"
     )
