@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: Zephyr upstream preflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: Downstream parent SHA (exclusive)
+        required: true
+        type: string
+      end:
+        description: Downstream tip SHA (inclusive)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  START: ${{ inputs.start }}
+  END: ${{ inputs.end }}
+  ZEPHYR_TOOLCHAIN_VARIANT: zephyr
+  BSIM_OUT_PATH: /opt/bsim_west/bsim/
+  BSIM_COMPONENTS_PATH: /opt/bsim_west/bsim/components
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/downstream/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container: ghcr.io/zephyrproject-rtos/ci:v0.29.4
+    outputs:
+      base: ${{ steps.replay.outputs.base }}
+      subset: ${{ steps.plan.outputs.subset }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: replay
+        run: bash scripts/ci/sifli/upstream.sh
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - name: Check the series with upstream compliance rules
+        working-directory: upstream/zephyr
+        env:
+          BASE: ${{ steps.replay.outputs.base }}
+        run: |
+          npm --prefix scripts/ci ci --ignore-scripts
+          ./scripts/ci/check_compliance.py --annotate --parallel -c "$BASE..HEAD" \
+            -e KconfigBasic -e SysbuildKconfigBasic -e ClangFormat
+      - name: Select tests on the upstream tree
+        id: plan
+        working-directory: upstream/zephyr
+        env:
+          BASE: ${{ steps.replay.outputs.base }}
+        run: |
+          rm -f .testplan testplan.json
+          python3 scripts/ci/test_plan_v2.py -c "$BASE..HEAD" --tests-per-builder 300 \
+            --disable-strategy BoilerplateFilter
+          python3 ../../scripts/ci/sifli/read_plan.py
+      - name: Upload plan and compliance reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-plan
+          path: |
+            upstream/zephyr/testplan.json
+            upstream/zephyr/compliance.xml
+            upstream/zephyr/west.update.log
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.subset != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    container: ghcr.io/zephyrproject-rtos/ci:v0.29.4
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.subset) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Recreate the planned upstream tree
+        env:
+          UPSTREAM: ${{ needs.plan.outputs.base }}
+        run: bash scripts/ci/sifli/upstream.sh
+      - if: matrix.mode == 'targeted'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: upstream-plan
+          path: upstream/zephyr
+      - name: Run upstream Twister selection
+        working-directory: upstream/zephyr
+        env:
+          MODE: ${{ matrix.mode }}
+          SUBSET: ${{ matrix.index }}
+          TOTAL: ${{ matrix.total }}
+        run: |
+          options=(--test-config tests/test_config_ci.yaml --integration --inline-logs
+                   -N -M --retry-failed 3 --timeout-multiplier 2 --post-build-checks -j 4)
+          plan=()
+          if [[ $MODE == targeted ]]; then
+            test -s testplan.json
+            plan=(--load-tests testplan.json)
+          fi
+          ./scripts/twister --subset "$SUBSET/$TOTAL" "${options[@]}" "${plan[@]}"
+          test -s twister-out/twister.xml
+          if [[ $SUBSET == 1 && $MODE == integration ]]; then
+            ./scripts/zephyr_module.py --twister-out module_tests.args
+            if [[ -s module_tests.args ]]; then
+              ./scripts/twister +module_tests.args --outdir module_tests "${options[@]}"
+            fi
+          fi
+      - name: Upload suite results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-results-${{ matrix.mode }}-${{ matrix.index }}
+          path: |
+            upstream/zephyr/twister-out/twister.*
+            upstream/zephyr/module_tests/twister.*
