@@ -1,44 +1,17 @@
 name: BabbleSim Tests
 
 on:
-  pull_request:
-    paths:
-      - ".github/workflows/bsim-tests.yaml"
-      - ".github/workflows/bsim-tests-publish.yaml"
-      - "west.yml"
-      - "subsys/bluetooth/**"
-      - "tests/bsim/**"
-      - "boards/nordic/nrf5*/*dt*"
-      - "dts/*/nordic/**"
-      - "tests/bluetooth/**"
-      - "samples/bluetooth/**"
-      - "boards/native/**"
-      - "soc/native/**"
-      - "arch/posix/**"
-      - "include/zephyr/arch/posix/**"
-      - "scripts/native_simulator/**"
-      - "samples/net/sockets/echo_*/**"
-      - "modules/hal_nordic/**"
-      - "modules/mbedtls/**"
-      - "modules/openthread/**"
-      - "subsys/net/l2/openthread/**"
-      - "include/zephyr/net/openthread.h"
-      - "drivers/ieee802154/**"
-      - "include/zephyr/net/ieee802154*"
-      - "drivers/serial/*nrfx*"
-      - "tests/drivers/uart/**"
-      - '!**.rst'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   bsim-test:
-    if: github.repository_owner == 'zephyrproject-rtos' || github.event.pull_request.base.ref == 'downstream/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -101,69 +74,12 @@ jobs:
         uses: ./.github/actions/zephyr-ci-env
         with:
           group-filter: '+ci'
-          base-ref: ${{ github.base_ref }}
 
       - name: Install Python packages
         run: |
           pip install -r scripts/requirements-actions.txt --require-hashes
 
-      - name: Check common triggering files
-        uses: tj-actions/changed-files@9426d40962ed5378910ee2e21d5f8c6fcbf2dd96 # v47.0.6
-        id: check-common-files
-        with:
-          files: |
-            .github/workflows/bsim-tests.yaml
-            .github/workflows/bsim-tests-publish.yaml
-            west.yml
-            boards/native/
-            soc/native/
-            arch/posix/
-            include/zephyr/arch/posix/
-            scripts/native_simulator/
-            tests/bsim/*
-            boards/nordic/nrf5*/*dt*
-            dts/*/nordic/
-            modules/mbedtls/**
-            modules/hal_nordic/**
-
-      - name: Check if Bluethooth files changed
-        uses: tj-actions/changed-files@9426d40962ed5378910ee2e21d5f8c6fcbf2dd96 # v47.0.6
-        id: check-bluetooth-files
-        with:
-          files: |
-            samples/bluetooth/
-            subsys/bluetooth/
-            tests/bluetooth/
-            tests/bsim/bluetooth/
-
-      - name: Check if Networking files changed
-        uses: tj-actions/changed-files@9426d40962ed5378910ee2e21d5f8c6fcbf2dd96 # v47.0.6
-        id: check-networking-files
-        with:
-          files: |
-            tests/bsim/net/
-            samples/net/sockets/echo_*/
-            modules/openthread/
-            subsys/net/l2/openthread/
-            include/zephyr/net/openthread.h
-            drivers/ieee802154/
-            include/zephyr/net/ieee802154*
-
-      - name: Check if UART files changed
-        uses: tj-actions/changed-files@9426d40962ed5378910ee2e21d5f8c6fcbf2dd96 # v47.0.6
-        id: check-uart-files
-        with:
-          files: |
-            tests/bsim/drivers/uart/
-            drivers/serial/*nrfx*
-            tests/drivers/uart/
-
       - name: Update BabbleSim to manifest revision
-        if: >
-          steps.check-bluetooth-files.outputs.any_modified == 'true'
-          || steps.check-networking-files.outputs.any_modified == 'true'
-          || steps.check-uart-files.outputs.any_modified == 'true'
-          || steps.check-common-files.outputs.any_modified == 'true'
         run: |
           export BSIM_VERSION=$( west list bsim -f {revision} )
           echo "Manifest points to bsim sha $BSIM_VERSION"
@@ -174,17 +90,16 @@ jobs:
           make everything -s -j 8
 
       - name: Run Bluetooth Tests with BSIM
-        if: steps.check-bluetooth-files.outputs.any_modified == 'true' || steps.check-common-files.outputs.any_modified == 'true'
         run: |
           tests/bsim/ci.bt.sh ${{ matrix.test-roots }}
 
       - name: Run Networking Tests with BSIM
-        if: matrix.shard == 1 && (steps.check-networking-files.outputs.any_modified == 'true' || steps.check-common-files.outputs.any_modified == 'true')
+        if: matrix.shard == 1
         run: |
           tests/bsim/ci.net.sh
 
       - name: Run UART Tests with BSIM
-        if: matrix.shard == 1 && (steps.check-uart-files.outputs.any_modified == 'true' || steps.check-common-files.outputs.any_modified == 'true')
+        if: matrix.shard == 1
         run: |
           tests/bsim/ci.uart.sh
 
@@ -238,11 +153,3 @@ jobs:
             shard-results/**/twister-out*/twister.json
             shard-results/**/twister-out*/twister.log
             shard-results/**/*bsim_results.*.xml
-
-      # workflow_run uses the default-branch publisher until this PR merges.
-      - name: Upload Event Details
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: event
-          path: ${{ github.event_path }}
