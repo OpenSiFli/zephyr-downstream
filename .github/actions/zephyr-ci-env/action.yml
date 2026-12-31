@@ -71,8 +71,6 @@ runs:
       run: |
         cmake --version
         gcc --version
-        cargo --version
-        rustup target list --installed
         ls -la
         echo "github.ref: ${{ github.ref }}"
         echo "github.base_ref: ${{ github.base_ref }}"
