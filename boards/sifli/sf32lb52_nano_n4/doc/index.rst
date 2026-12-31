@@ -7,7 +7,7 @@ series SoC. It is mainly used for developing and evaluating applications
 based on the SF32LB52x series chip.
 
 More information about the board can be found at the
-SF32LB52-DevKit-Nano website_.
+`SF32LB52-DevKit-Nano website`_.
 
 Hardware
 
@@ -36,6 +36,7 @@ USB
 
   Type-C interface with CH340N serial chip for power supply,
     program download and software debugging
+
   USB2.0 FS interface exposed through LCC half-holes
 
 Display
@@ -72,7 +73,7 @@ Programming and Debugging
 
 .. zephyr:board-supported-runners::
 
-Refer to sftool website_ for more information.
+Refer to `sftool website`_ for more information.
 
 References
 

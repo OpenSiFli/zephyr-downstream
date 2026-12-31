@@ -76,17 +76,25 @@ actively connects to it.
 Shell Commands
 **************
 
-===================== ==================================================
-Command               Description
-===================== ==================================================
-``spp addr``          Print the local BR/EDR address
-``spp ls [dir]``      List files under a directory (default ``/lfs``)
-``spp send_data <bd> <ch>``  Send a test message to a connected peer
-``spp send_file <bd> <ch> <path>``  Send a local file to a peer
-``spp search <bd> <uuid_len> <uuid>``  Query a peer for a UUID service
-``spp connect <bd> <uuid_len> <uuid>``  Discover and connect to a peer
-``spp through_put <bd> <ch> <size>``  Send random data and measure speed
-===================== ==================================================
+.. list-table::
+   :header-rows: 1
+
+   * - Command
+     - Description
+   * - ``spp addr``
+     - Print the local BR/EDR address
+   * - ``spp ls [dir]``
+     - List files under a directory (default ``/lfs``)
+   * - ``spp send_data <bd> <ch>``
+     - Send a test message to a connected peer
+   * - ``spp send_file <bd> <ch> <path>``
+     - Send a local file to a peer
+   * - ``spp search <bd> <uuid_len> <uuid>``
+     - Query a peer for a UUID service
+   * - ``spp connect <bd> <uuid_len> <uuid>``
+     - Discover and connect to a peer
+   * - ``spp through_put <bd> <ch> <size>``
+     - Send random data and measure speed
 
 Notes
 *****
