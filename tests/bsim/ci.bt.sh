@@ -13,4 +13,8 @@ set -uex
 
 TWISTER_OPTIONS="-vv --fixture bsim_multi_test --no-clean --force-color --inline-logs"
 
-${ZEPHYR_BASE}/scripts/twister ${TWISTER_OPTIONS} -T tests/bsim/bluetooth/
+if [ "$#" -eq 0 ]; then
+    set -- -T tests/bsim/bluetooth/
+fi
+
+${ZEPHYR_BASE}/scripts/twister ${TWISTER_OPTIONS} "$@"

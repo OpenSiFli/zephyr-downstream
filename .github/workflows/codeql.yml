@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - v*-branch
+      - downstream/main
       - collab-*
   schedule:
     - cron: '34 16 * * 6'
@@ -12,6 +13,7 @@ on:
     branches:
       - main
       - v*-branch
+      - downstream/main
       - collab-*
 
 permissions:
@@ -27,6 +29,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
+      contents: read
       security-events: write
     strategy:
       fail-fast: false
@@ -47,7 +50,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@e4fba868fa4b1b91e1fdab776edc8cfbe6e9fb81 # v4.37.3
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -61,6 +64,6 @@ jobs:
           exit 0
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@e4fba868fa4b1b91e1fdab776edc8cfbe6e9fb81 # v4.37.3
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: "/language:${{matrix.language}}"

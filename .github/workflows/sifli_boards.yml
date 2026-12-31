@@ -20,7 +20,7 @@ jobs:
   build:
     name: Build Hello World for SiFli boards
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Checkout Zephyr
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,28 +41,17 @@ jobs:
           west-project-filter: '-.*,+cmsis_6,+hal_sifli'
           ccache-cache-key: sifli-boards
 
-      - name: Build SiFli boards
+      - name: Build Hello World, kernel and entropy scenarios
         working-directory: zephyr
-        shell: bash
-        run: |
-          boards=$(west boards -f '{vendor} {name}' | awk '$1 == "sifli" { print $2 }')
-          if [[ -z "$boards" ]]; then
-            echo "::error::No SiFli boards found"
-            exit 1
-          fi
+        run: python scripts/ci/sifli/build.py
 
-          printf '| Board | Hello World |\n| --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
-          status=0
-          while read -r board; do
-            echo "::group::Build $board"
-            if west build -b "$board" -d "build/$board" samples/hello_world; then
-              result=Passed
-            else
-              result=Failed
-              status=1
-              echo "::error::Failed to build $board"
-            fi
-            echo "::endgroup::"
-            echo "| $board | $result |" >> "$GITHUB_STEP_SUMMARY"
-          done <<< "$boards"
-          exit "$status"
+      - name: Upload Twister reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sifli-builds-${{ github.sha }}
+          path: |
+            zephyr/build-ci/*/*/twister.json
+            zephyr/build-ci/*/*/twister.xml
+            zephyr/build-ci/*/*/twister.log
+            zephyr/build-ci/**/build.log

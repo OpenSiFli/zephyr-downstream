@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: SiFli hardware validation
+
+on:
+  push:
+    branches: [downstream/main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Optional open pull request number (requires sha)
+        type: string
+      sha:
+        description: Full head SHA for the selected pull request
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sifli-hil-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  select:
+    if: github.ref == 'refs/heads/downstream/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+      run: ${{ steps.target.outputs.run }}
+      artifact: ${{ steps.target.outputs.artifact }}
+    steps:
+      - name: Check lab configuration and identify source
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          PR_ENABLED: ${{ vars.SIFLI_HIL_PR_ENABLED }}
+          SHA: ${{ inputs.sha }}
+          ENABLED: ${{ vars.SIFLI_HIL_ENABLED }}
+        run: |
+          set -euo pipefail
+          if [[ $GITHUB_REF_PROTECTED != true || $ENABLED != true ]]; then
+            echo 'Hardware tests disabled. Check default branch protection and SIFLI_HIL_ENABLED.' >> "$GITHUB_STEP_SUMMARY"
+            if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then exit 1; fi
+            exit 0
+          fi
+          if [[ -n $PR || -n $SHA ]]; then
+            [[ $PR_ENABLED == true ]]
+            [[ $PR =~ ^[1-9][0-9]*$ && $SHA =~ ^[0-9a-f]{40}$ ]]
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+            jq -e --arg sha "$SHA" '
+              .state == "open" and .base.ref == "downstream/main" and
+              .head.sha == $sha and .head.repo.id != null' <<< "$pr" > /dev/null
+            # Bind the successful attempt to this source even when GitHub
+            # omits pull_requests on a fork run. Never re-read a newer attempt.
+            api="repos/$GITHUB_REPOSITORY/actions"
+            runs="$api/workflows/sifli_images.yml/runs?event=pull_request&head_sha=$SHA&status=success"
+            selected=$(gh api "$runs&per_page=100" | jq -er --argjson pr "$pr" '
+              first(.workflow_runs[] | select(
+                .event == "pull_request" and .status == "completed" and .conclusion == "success" and
+                .head_sha == $pr.head.sha and .head_repository.id == $pr.head.repo.id and
+                .head_branch == $pr.head.ref and
+                ((.pull_requests | length) == 0 or any(.pull_requests[]; .number == $pr.number))
+              ) | [.id, .run_attempt] | @tsv)')
+            read -r run attempt <<< "$selected"
+            [[ $run =~ ^[0-9]+$ && $attempt =~ ^[0-9]+$ ]]
+            name="lcd-images-$PR-$SHA-$attempt"
+            artifact=$(gh api "$api/runs/$run/artifacts?name=$name" | jq -er --arg name "$name" '
+              [.artifacts[] | select(.name == $name and .expired == false)] |
+              select(length == 1) | .[0].id')
+            [[ $artifact =~ ^[0-9]+$ ]]
+            echo "run=$run" >> "$GITHUB_OUTPUT"
+            echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+            echo "PR #$PR, firmware run $run attempt $attempt, artifact $artifact" >> "$GITHUB_STEP_SUMMARY"
+          else
+            SHA=$GITHUB_SHA
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Firmware source: $SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: select
+    if: needs.select.outputs.sha != '' && !inputs.pr
+    uses: ./.github/workflows/sifli_images.yml
+
+  hardware:
+    needs: [select, build]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/downstream/main' && github.ref_protected &&
+      needs.select.result == 'success' &&
+      ((inputs.pr && needs.select.outputs.artifact != '') ||
+       (needs.build.result == 'success' && needs.build.outputs.artifact != ''))
+    permissions:
+      actions: read
+      contents: read
+    environment: ${{ inputs.pr && 'sifli-lab-pr' || 'sifli-lab' }}
+    runs-on:
+      group: sifli-lab
+      labels: sifli-lab
+    timeout-minutes: 60
+    env:
+      SIFLI_SDK: ${{ github.workspace }}/sifli-sdk
+      SOURCE_SHA: ${{ needs.select.outputs.sha }}
+      AGENT_URL: ${{ vars.SIFLI_LAB_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci/sifli
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OpenSiFli/SiFli-SDK
+          ref: 7f800dd0573382c1ea7369c4683404fe414c35c5
+          path: sifli-sdk
+          sparse-checkout: tools/lab/runner
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.select.outputs.run || github.run_id }}
+          artifact-ids: ${{ needs.select.outputs.artifact || needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: lab-images
+      - name: Run LCD tests on the lab agent
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${AGENT_URL:?Configure SIFLI_LAB_URL}"
+          status=0
+          for board in sf32lb52_devkit_lcd sf32lb57_devkit_lcd_n16r16; do
+            "$HOME/v312/bin/python" -I scripts/ci/sifli/lab.py \
+              --board "$board" --sha "$SOURCE_SHA" --agent "$AGENT_URL" \
+              --images "$GITHUB_WORKSPACE/lab-images/$board" \
+              --output "$GITHUB_WORKSPACE/lab-results/$board" \
+              --holder "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$board" || status=1
+          done
+          exit "$status"
+      - name: Upload board logs and JUnit reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sifli-hil-${{ github.run_attempt }}
+          path: lab-results
+          if-no-files-found: error
