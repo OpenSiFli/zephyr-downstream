@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: SiFli LCD firmware
+
+on:
+  pull_request:
+    branches: [downstream/main]
+  workflow_call:
+    outputs:
+      artifact:
+        value: ${{ jobs.build.outputs.artifact }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || vars.SIFLI_HIL_PR_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      artifact: ${{ steps.images.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: zephyr
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - uses: zephyrproject-rtos/action-zephyr-setup@5ec39f5cba83346d83a836dfed1524270c660e28 # v1.0.14
+        with:
+          app-path: zephyr
+          toolchains: arm-zephyr-eabi
+          west-project-filter: '-.*,+cmsis_6,+hal_sifli'
+          ccache-cache-key: sifli-hil
+      - name: Build LCD images
+        working-directory: zephyr
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python scripts/ci/sifli/build.py --hil-sha "$SOURCE_SHA"
+      - name: Upload firmware
+        id: images
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lcd-images-${{ github.event.pull_request.number || 'main' }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: zephyr/lab-images/*/*/*.hex
+          if-no-files-found: error
+      - name: Upload build reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lcd-build-${{ github.run_attempt }}
+          path: |
+            zephyr/build-ci/*/*/twister.json
+            zephyr/build-ci/*/*/twister.xml
+            zephyr/build-ci/**/build.log
