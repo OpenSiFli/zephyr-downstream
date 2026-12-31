@@ -28,6 +28,7 @@ on:
       - '.github/workflows/doxygen-checks.yml'
     branches:
       - main
+      - downstream/main
       - v*-branch
       - collab-*
 
@@ -41,10 +42,9 @@ concurrency:
 jobs:
   doxygen-checks:
     name: "Doxygen Checks"
-    runs-on:
-      group: zephyr-runner-v2-linux-x64-4xlarge
+    runs-on: ubuntu-24.04
     container:
-      image: ghcr.io/zephyrproject-rtos/ci-repo-cache:v0.29.2.20260422
+      image: ghcr.io/zephyrproject-rtos/ci:v0.29.4
       options: '--entrypoint /bin/bash'
     timeout-minutes: 60
     env:
@@ -54,12 +54,6 @@ jobs:
       - name: Apply container owner mismatch workaround
         run: |
           git config --global --add safe.directory ${GITHUB_WORKSPACE}
-
-      - name: Clone cached Zephyr repository
-        continue-on-error: true
-        run: |
-          git clone --shared /repo-cache/zephyrproject/zephyr .
-          git remote set-url origin ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}
 
       - name: Checkout PR Branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
