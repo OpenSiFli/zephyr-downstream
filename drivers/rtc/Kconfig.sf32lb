@@ -5,5 +5,8 @@ config RTC_SF32LB
 	bool "RTC driver for SF32LB family of MCUs"
 	default y
 	depends on DT_HAS_SIFLI_SF32LB_RTC_ENABLED
+	depends on DT_HAS_SIFLI_SF32LB_PMUC_CLK_ENABLED
+	select CLOCK_CONTROL
+	select CLOCK_CONTROL_SF32LB_PMUC
 	help
 	  Enable RTC driver for SF32LB series of MCUs

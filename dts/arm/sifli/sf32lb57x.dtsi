@@ -17,6 +17,7 @@
 #include <zephyr/dt-bindings/clock/sf32lb57x-clocks.h>
 #include <zephyr/dt-bindings/clock/sf32lb-pmuc-clocks.h>
 #include <zephyr/dt-bindings/pinctrl/sf32lb57x-pinctrl.h>
+#include <zephyr/dt-bindings/reset/sf32lb_reset.h>
 
 / {
 	cpus {
@@ -245,11 +246,40 @@
 			status = "disabled";
 		};
 
-		audcodec: audio-codec@50088000 {
-			compatible = "sifli,sf32lb-audcodec";
-			reg = <0x50088000 0x400>;
-			clocks = <&rcc_clk SF32LB57X_CLOCK_AUDCODEC>;
+		audprc: audio-processor@50087000 {
+			compatible = "sifli,sf32lb-audprc";
+			reg = <0x50087000 0x1000>;
+			interrupts = <90 0>;
+			clocks = <&rcc_clk SF32LB57X_CLOCK_AUDPRC>, <&audpll 0>, <&hxt48>;
+			clock-names = "pclk", "audio", "xtal";
 			status = "disabled";
+		};
+
+		audio@50088000 {
+			compatible = "simple-mfd";
+			reg = <0x50088000 0x400>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges = <0 0x50088000 0x400>;
+
+			/* The PLL shares the AUDCODEC register block and bus gate. */
+			audpll: clock-controller {
+				compatible = "sifli,sf32lb-audpll";
+				#clock-cells = <1>;
+				clock-frequency = <49152000>;
+				clocks = <&rcc_clk SF32LB57X_CLOCK_AUDCODEC>;
+				clock-names = "pclk";
+				status = "disabled";
+			};
+
+			audcodec: audio-codec@0 {
+				compatible = "sifli,sf32lb-audcodec";
+				reg = <0 0x400>;
+				clocks = <&rcc_clk SF32LB57X_CLOCK_AUDCODEC>, <&audpll 0>,
+					 <&hxt48>;
+				clock-names = "pclk", "audio", "xtal";
+				status = "disabled";
+			};
 		};
 
 		tsen: tsen@50089000 {
@@ -471,11 +501,31 @@
 			status = "disabled";
 		};
 
+		i2s1: i2s@50009000 {
+			compatible = "sifli,sf32lb-i2s";
+			reg = <0x50009000 0x1000>;
+			interrupts = <64 0>;
+			clocks = <&rcc_clk SF32LB57X_CLOCK_I2S1>, <&audpll 0>, <&hxt48>;
+			clock-names = "pclk", "audio", "xtal";
+			status = "disabled";
+		};
+
 		i2s2: i2s@5008a000 {
 			compatible = "sifli,sf32lb-i2s";
 			reg = <0x5008a000 0x1000>;
 			interrupts = <103 0>;
-			clocks = <&rcc_clk SF32LB57X_CLOCK_I2S2>;
+			clocks = <&rcc_clk SF32LB57X_CLOCK_I2S2>, <&audpll 0>, <&hxt48>;
+			clock-names = "pclk", "audio", "xtal";
+			status = "disabled";
+		};
+
+		pdm1: pdm@5009a000 {
+			compatible = "sifli,sf32lb-pdm";
+			reg = <0x5009a000 0x1000>;
+			interrupts = <82 0>;
+			resets = <&rcc_rst SF32LB_RESET_PDM1>;
+			clocks = <&rcc_clk SF32LB57X_CLOCK_PDM1>, <&audpll 0>, <&hxt48>;
+			clock-names = "pclk", "audio", "xtal";
 			status = "disabled";
 		};
 
@@ -483,7 +533,9 @@
 			compatible = "sifli,sf32lb-pdm";
 			reg = <0x5009b000 0x1000>;
 			interrupts = <88 0>;
-			clocks = <&rcc_clk SF32LB57X_CLOCK_PDM2>;
+			resets = <&rcc_rst SF32LB_RESET_PDM2>;
+			clocks = <&rcc_clk SF32LB57X_CLOCK_PDM2>, <&audpll 0>, <&hxt48>;
+			clock-names = "pclk", "audio", "xtal";
 			status = "disabled";
 		};
 
@@ -559,6 +611,7 @@
 			#address-cells = <1>;
 			#size-cells = <1>;
 			interrupts = <49 0>;
+			clocks = <&pmuc_clk SF32LB_PMUC_CLOCK_LRC10>;
 			sifli,cfg = <&cfg>;
 			alarms-count = <1>;
 			status = "disabled";

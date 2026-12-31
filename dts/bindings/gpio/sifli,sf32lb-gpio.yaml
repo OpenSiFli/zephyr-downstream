@@ -5,14 +5,19 @@ description: SF32LB GPIO
 
 compatible: "sifli,sf32lb-gpio"
 
-include: [gpio-controller.yaml, base.yaml]
+include:
+  - name: gpio-controller.yaml
+    property-blocklist: [ngpios]
+  - base.yaml
 
 properties:
   reg:
     required: true
 
   ngpios:
+    type: int
     required: true
+    description: Number of GPIO pins implemented by this port.
 
   "#gpio-cells":
     const: 2

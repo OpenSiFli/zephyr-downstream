@@ -23,6 +23,7 @@
 		zephyr,flash = &py25q129ha;
 		zephyr,flash-controller = &mpi2;
 		zephyr,code-partition = &code;
+		zephyr,settings-partition = &storage_partition;
 		zephyr,console = &usart1;
 		zephyr,shell-uart = &usart1;
 		zephyr,crc = &crc;
@@ -56,25 +57,33 @@
 		};
 	};
 
-	/*
-	 * PA26 is not a LED on this board: it is the DPI_G6 line of the RGB
-	 * panel connector. It is used as a placeholder led0 so the generic
-	 * blinky-style samples and the LED API can be exercised while the DPI
-	 * display driver is still missing. The real LED1..LED3 (red/green/blue)
-	 * hang off AW9523B P1_1..P1_3 and are not described here.
-	 */
 	leds {
 		compatible = "gpio-leds";
 
-		led0: led0 {
-			label = "LED0";
-			gpios = <&gpioa_00_31 26 GPIO_ACTIVE_HIGH>;
+		led0: led-0 {
+			label = "LED1 red";
+			gpios = <&aw9523b_gpio 9 GPIO_ACTIVE_LOW>;
+		};
+
+		led1: led-1 {
+			label = "LED2 green";
+			gpios = <&aw9523b_gpio 10 GPIO_ACTIVE_LOW>;
+		};
+
+		led2: led-2 {
+			label = "LED3 blue";
+			gpios = <&aw9523b_gpio 11 GPIO_ACTIVE_LOW>;
 		};
 	};
 
 	aliases {
 		codec0 = &audcodec;
+		dmic0 = &pdm1;
+		flash-test-partition = &lfs_partition;
 		led0 = &led0;
+		led1 = &led1;
+		led2 = &led2;
+		psram0 = &mpi1;
 		sw0 = &key1;
 		sw1 = &key2;
 		sw2 = &key3;
@@ -82,12 +91,27 @@
 		watchdog0 = &iwdt;
 	};
 
+	fstab {
+		compatible = "zephyr,fstab";
+
+		lfs1: lfs1 {
+			compatible = "zephyr,fstab,littlefs";
+			partition = <&lfs_partition>;
+			mount-point = "/lfs";
+			read-size = <16>;
+			prog-size = <16>;
+			cache-size = <64>;
+			lookahead-size = <32>;
+			block-cycles = <512>;
+		};
+	};
+
 	/* 16 MB OPI PSRAM stacked in the SF32LB57-MOD-WD module (N16R16). */
 	psram: psram@60000000 {
 		compatible = "zephyr,memory-region";
 		reg = <0x60000000 DT_SIZE_M(16)>;
 		zephyr,memory-region = "PSRAM";
-		zephyr,memory-attr = <(DT_MEM_ARM(ATTR_MPU_RAM))>;
+		zephyr,memory-attr = <DT_MEM_ARM_MPU_RAM_NOCACHE>;
 	};
 };
 
@@ -152,7 +176,8 @@
 	pinctrl-0 = <&mpi1_default>;
 	pinctrl-names = "default";
 	power-supply = <&ldo1_1v8>;
-	status = "disabled";
+	sifli,protocol = "hyperram";
+	status = "okay";
 };
 
 &mpi2 {
@@ -191,7 +216,19 @@
 				code: partition@10000 {
 					compatible = "zephyr,mapped-partition";
 					label = "code";
-					reg = <0x10000 DT_SIZE_K(16320)>;
+					reg = <0x10000 DT_SIZE_K(16224)>;
+				};
+
+				lfs_partition: partition@fe8000 {
+					compatible = "zephyr,mapped-partition";
+					label = "littlefs";
+					reg = <0xfe8000 DT_SIZE_K(64)>;
+				};
+
+				storage_partition: partition@ff8000 {
+					compatible = "zephyr,mapped-partition";
+					label = "storage";
+					reg = <0xff8000 DT_SIZE_K(32)>;
 				};
 			};
 		};
@@ -209,12 +246,49 @@
 	pinctrl-names = "default";
 };
 
+&i2c1 {
+	pinctrl-0 = <&i2c1_default>;
+	pinctrl-names = "default";
+	clock-frequency = <I2C_BITRATE_STANDARD>;
+	status = "okay";
+
+	/* U11: AD1 tied to GND, AD0 tied to VDD_3V3. */
+	aw9523b: gpio-expander@59 {
+		compatible = "awinic,aw9523b";
+		reg = <0x59>;
+
+		aw9523b_gpio: gpio-controller {
+			compatible = "awinic,aw9523b-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <16>;
+			port0-push-pull;
+		};
+	};
+};
+
+&audpll {
+	status = "okay";
+};
+
+dmic_dev: &pdm1 {
+	pinctrl-0 = <&pdm1_default>;
+	pinctrl-names = "default";
+	dmas = <&dmac 2 SF32LB57X_DMA_REQ_PDM1_L SF32LB_DMA_PL_HIGH>,
+	       <&dmac 2 SF32LB57X_DMA_REQ_PDM1_R SF32LB_DMA_PL_HIGH>;
+	dma-names = "rx", "rx-right";
+	supply-gpios = <&aw9523b_gpio 4 GPIO_ACTIVE_HIGH>;
+	startup-delay-us = <5000>;
+	status = "okay";
+};
+
 &audcodec {
 	dmas = <&dmac 1 SF32LB57X_DMA_REQ_AUDAC_CH0 SF32LB_DMA_PL_HIGH>,
-			  <&dmac 4 SF32LB57X_DMA_REQ_AUDADC_CH0 SF32LB_DMA_PL_HIGH>;
+	       <&dmac 4 SF32LB57X_DMA_REQ_AUDADC_CH0 SF32LB_DMA_PL_HIGH>;
 	dma-names = "tx", "rx";
-	pa-power-gpios = <&gpioa_00_31 10 GPIO_ACTIVE_HIGH>;
-	status = "disabled";
+	pa-power-gpios = <&aw9523b_gpio 5 GPIO_ACTIVE_HIGH>;
+	pa-startup-delay-ms = <100>;
+	status = "okay";
 };
 
 &iwdt {

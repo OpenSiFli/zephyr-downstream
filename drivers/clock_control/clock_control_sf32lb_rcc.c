@@ -227,6 +227,81 @@ static uint32_t sf32lb_get_pclk1(const struct clock_control_sf32lb_rcc_config *c
 	return sf32lb_get_hclk(config) / MAX(divisor, 1U);
 }
 
+#if defined(CONFIG_SOC_SERIES_SF32LB52X)
+#define AUDIO_CLK_ID(name) SF32LB52X_CLOCK_##name
+#else
+#define AUDIO_CLK_ID(name) SF32LB57X_CLOCK_##name
+#endif
+
+/* Audio muxes live in the peripherals, not in RCC. Report the selected
+ * source before local dividers, without enabling a gated peripheral.
+ */
+static int sf32lb_get_audio_clk(const struct clock_control_sf32lb_rcc_config *config, uint16_t id,
+				uint32_t *rate)
+{
+	HPSYS_RCC_TypeDef *rcc = (HPSYS_RCC_TypeDef *)config->base;
+	uint32_t offset = FIELD_GET(SF32LB_CLOCK_OFFSET_MSK, id);
+	uint32_t group = (offset - offsetof(HPSYS_RCC_TypeDef, ENR1)) / sizeof(rcc->ENR1);
+	uint32_t mask = BIT(FIELD_GET(SF32LB_CLOCK_BIT_MSK, id));
+	bool use_pll;
+
+	if (!ll_rcc_is_clock_enabled(rcc, group, mask)) {
+		return -EAGAIN;
+	}
+
+	switch (id) {
+	case AUDIO_CLK_ID(I2S1):
+		use_pll = hwp_i2s1->DEBUG_LOOP & I2S_DEBUG_LOOP_SP_CLK_SEL;
+		break;
+	case AUDIO_CLK_ID(PDM1):
+		use_pll = hwp_pdm1->CFG0 & PDM_CFG0_CLK_SEL;
+		break;
+#if defined(CONFIG_SOC_SERIES_SF32LB57X)
+	case SF32LB57X_CLOCK_I2S2:
+		use_pll = hwp_i2s2->DEBUG_LOOP & I2S_DEBUG_LOOP_SP_CLK_SEL;
+		break;
+	case SF32LB57X_CLOCK_PDM2:
+		use_pll = hwp_pdm2->CFG0 & PDM_CFG0_CLK_SEL;
+		break;
+#endif
+	case AUDIO_CLK_ID(AUDPRC):
+		use_pll = hwp_audprc->CFG & AUDPRC_CFG_STB_CLK_SEL;
+		break;
+	case AUDIO_CLK_ID(AUDCODEC): {
+		bool tx = hwp_audcodec->DAC_CH0_CFG & AUDCODEC_DAC_CH0_CFG_ENABLE;
+		bool rx = hwp_audcodec->ADC_CH0_CFG & AUDCODEC_ADC_CH0_CFG_ENABLE;
+		bool dac_pll = hwp_audcodec->DAC_CFG & AUDCODEC_DAC_CFG_CLK_SRC_SEL;
+		bool adc_pll = hwp_audcodec->ADC_CFG & AUDCODEC_ADC_CFG_CLK_SRC_SEL;
+
+		/* Ignore stale selectors on the inactive direction. */
+		if (tx == rx && dac_pll != adc_pll) {
+			return -EAGAIN;
+		}
+		use_pll = rx ? adc_pll : dac_pll;
+		break;
+	}
+	default:
+		return -ENOTSUP;
+	}
+
+	if (use_pll) {
+#ifdef CONFIG_CLOCK_CONTROL_SF32LB_AUDPLL
+		const struct device *pll = DEVICE_DT_GET_ONE(sifli_sf32lb_audpll);
+
+		if (device_is_ready(pll)) {
+			return clock_control_get_rate(pll, NULL, rate);
+		}
+#endif
+		return -EAGAIN;
+	}
+
+	if (!config->hxt48_freq) {
+		return -EAGAIN;
+	}
+	*rate = config->hxt48_freq;
+	return 0;
+}
+
 static uint32_t sf32lb_get_clk_peri(const struct clock_control_sf32lb_rcc_config *config)
 {
 	return config->peri_clk_freq;
@@ -348,8 +423,7 @@ int clock_control_sf32lb_rcc_get_rate(const struct device *dev, clock_control_su
 	case SF32LB52X_CLOCK_AUDPRC:
 	case SF32LB52X_CLOCK_AUDCODEC:
 	case SF32LB52X_CLOCK_PDM1:
-		*rate = config->hxt48_freq;
-		return 0;
+		return sf32lb_get_audio_clk(config, id, rate);
 	default:
 		break;
 	}
@@ -374,12 +448,6 @@ static uint32_t sf32lb57_get_lcdc_clk(const struct clock_control_sf32lb_rcc_conf
 	default:
 		return 0U;
 	}
-}
-
-static uint32_t sf32lb57_get_audio_clk(void)
-{
-	/* Temporarily report a fixed audio clock rate. */
-	return 48000000U;
 }
 
 int clock_control_sf32lb_rcc_get_rate(const struct device *dev, clock_control_subsys_t sys,
@@ -454,8 +522,7 @@ int clock_control_sf32lb_rcc_get_rate(const struct device *dev, clock_control_su
 	case SF32LB57X_CLOCK_AUDCODEC:
 	case SF32LB57X_CLOCK_PDM1:
 	case SF32LB57X_CLOCK_PDM2:
-		freq = sf32lb57_get_audio_clk();
-		break;
+		return sf32lb_get_audio_clk(config, id, rate);
 	default:
 		return -ENOTSUP;
 	}

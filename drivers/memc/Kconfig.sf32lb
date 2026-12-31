@@ -6,7 +6,7 @@ config MEMC_SF32LB_MPI_OPI_PSRAM
 	default y
 	select REGULATOR
 	depends on DT_HAS_SIFLI_SF32LB_MPI_OPI_PSRAM_ENABLED
-	depends on SOC_SERIES_SF32LB52X
+	depends on SOC_SERIES_SF32LB52X || SOC_SERIES_SF32LB57X
 	help
 	  Enable the SiFli SF32LB MPI OPI PSRAM memory controller driver.
-	  This driver supports internal OPI PSRAM on SF32LB52x series chips.
+	  This driver supports internal OPI PSRAM on SF32LB52x and SF32LB57x series chips.

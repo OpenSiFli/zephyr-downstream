@@ -13,9 +13,9 @@ if(CONFIG_HAS_SIFLI_HAL)
     zephyr_compile_definitions(SF32LB52X)
   elseif(CONFIG_SOC_SERIES_SF32LB57X)
     set(SIFLI_CMSIS_DIR ${ZEPHYR_HAL_SIFLI_MODULE_DIR}/cmsis/sf32lb57x)
+    set(SIFLI_CMSIS_SOURCE_DIR ${SIFLI_CMSIS_DIR})
     set(SIFLI_LL_DIR ${ZEPHYR_HAL_SIFLI_MODULE_DIR}/ll/sf32lb57x)
     zephyr_compile_definitions(SF32LB57X)
-    zephyr_include_directories(${ZEPHYR_HAL_SIFLI_MODULE_DIR}/cmsis)
   endif()
 
   zephyr_include_directories(${ZEPHYR_HAL_SIFLI_MODULE_DIR}/cmsis/Include)
@@ -191,6 +191,10 @@ if(CONFIG_HAS_SIFLI_HAL)
         ${SIFLI_CMSIS_SOURCE_DIR}/bt_rf_fulcal.c
       )
     elseif(CONFIG_SOC_SERIES_SF32LB57X)
+      # The 57x LCPU ROM setup uses a build-time LXT setting.
+      if(CONFIG_BT_SF32LB AND NOT CONFIG_DT_HAS_SIFLI_SF32LB_LXT32_ENABLED)
+        zephyr_library_compile_definitions(LXT_DISABLE)
+      endif()
       zephyr_library_sources_ifdef(
         CONFIG_BT_SF32LB
         ${SIFLI_CMSIS_SOURCE_DIR}/bf0_lcpu_init.c
@@ -199,7 +203,12 @@ if(CONFIG_HAS_SIFLI_HAL)
         ${SIFLI_CMSIS_SOURCE_DIR}/bt_rf_fulcal.c
       )
       if(CONFIG_USE_SIFLI_IPC_QUEUE)
-        message(WARNING "SF32LB57X does not have a dedicated SiFli IPC queue port yet")
+        zephyr_library_sources(
+          ${ZEPHYR_HAL_SIFLI_MODULE_DIR}/ipc_queue/sf32lb57x/ipc_hw_port.c
+        )
+        zephyr_include_directories(
+          ${ZEPHYR_HAL_SIFLI_MODULE_DIR}/ipc_queue/sf32lb57x
+        )
       endif()
     endif()
     if(CONFIG_SOC_SERIES_SF32LB52X AND CONFIG_USE_SIFLI_IPC_QUEUE)

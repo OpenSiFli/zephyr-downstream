@@ -69,7 +69,7 @@
 		compatible = "zephyr,memory-region";
 		reg = <0x60000000 DT_SIZE_M(8)>;
 		zephyr,memory-region = "PSRAM";
-		zephyr,memory-attr = <(DT_MEM_ARM(ATTR_MPU_RAM))>;
+		zephyr,memory-attr = <DT_MEM_ARM(ATTR_MPU_RAM)>;
 	};
 };
 
@@ -197,6 +197,7 @@
 };
 
 &rtc {
+	clocks = <&pmuc_clk SF32LB_PMUC_CLOCK_LXT32>;
 	status = "okay";
 };
 

@@ -11,6 +11,7 @@ tests:
       - nrf5340dk/nrf5340/cpuapp
       - nrf54l15dk/nrf54l15/cpuapp
       - apollo510_evb
+      - sf32lb57_devkit_lcd_n16r16
       - stm32f769i_disco
       - arduino_giga_r1/stm32h747xx/m7
     harness: console

@@ -4,6 +4,13 @@
 
 if BOARD_SF32LB57_DEVKIT_LCD_N16R16
 
+# The speaker PA and microphone supply use the AW9523B GPIO expander (priority 80).
+config AUDIO_CODEC_INIT_PRIORITY
+	default 81 if AUDIO_CODEC_SF32LB
+
+config AUDIO_DMIC_INIT_PRIORITY
+	default 81 if AUDIO_DMIC_SF32LB
+
 if LVGL
 
 config LV_Z_AREA_X_ALIGNMENT_WIDTH
