@@ -74,7 +74,7 @@ jobs:
             test-roots: >-
               -T tests/bsim/bluetooth/mesh
     container:
-      image: ghcr.nju.edu.cn/zephyrproject-rtos/ci:v0.29.4
+      image: ghcr.io/zephyrproject-rtos/ci:v0.29.4
       options: '--entrypoint /bin/bash'
     env:
       ZEPHYR_TOOLCHAIN_VARIANT: zephyr
@@ -206,7 +206,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     container:
-      image: ghcr.nju.edu.cn/zephyrproject-rtos/ci:v0.29.4
+      image: ghcr.io/zephyrproject-rtos/ci:v0.29.4
       options: '--entrypoint /bin/bash'
     steps:
       - name: Apply container owner mismatch workaround
