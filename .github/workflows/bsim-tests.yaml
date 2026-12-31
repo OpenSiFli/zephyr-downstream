@@ -40,9 +40,41 @@ jobs:
   bsim-test:
     if: github.repository_owner == 'zephyrproject-rtos' || github.event.pull_request.base.ref == 'downstream/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            test-roots: >-
+              -T tests/bsim/bluetooth/host/att
+              -T tests/bsim/bluetooth/host/l2cap
+          - shard: 2
+            test-roots: >-
+              -T tests/bsim/bluetooth/host/misc
+              -T tests/bsim/bluetooth/host/adv
+              -T tests/bsim/bluetooth/host/gatt
+              -T tests/bsim/bluetooth/host/security
+          - shard: 3
+            test-roots: >-
+              -T tests/bsim/bluetooth/host/central
+              -T tests/bsim/bluetooth/host/id
+              -T tests/bsim/bluetooth/host/iso
+              -T tests/bsim/bluetooth/host/privacy
+              -T tests/bsim/bluetooth/host/scan
+              -T tests/bsim/bluetooth/audio
+              -T tests/bsim/bluetooth/audio_samples
+              -T tests/bsim/bluetooth/hci_uart
+              -T tests/bsim/bluetooth/samples
+              -T tests/bsim/bluetooth/tester
+          - shard: 4
+            test-roots: >-
+              -T tests/bsim/bluetooth/ll
+          - shard: 5
+            test-roots: >-
+              -T tests/bsim/bluetooth/mesh
     container:
-      image: ghcr.io/zephyrproject-rtos/ci:v0.29.4
+      image: ghcr.nju.edu.cn/zephyrproject-rtos/ci:v0.29.4
       options: '--entrypoint /bin/bash'
     env:
       ZEPHYR_TOOLCHAIN_VARIANT: zephyr
@@ -144,26 +176,57 @@ jobs:
       - name: Run Bluetooth Tests with BSIM
         if: steps.check-bluetooth-files.outputs.any_modified == 'true' || steps.check-common-files.outputs.any_modified == 'true'
         run: |
-          tests/bsim/ci.bt.sh
+          tests/bsim/ci.bt.sh ${{ matrix.test-roots }}
 
       - name: Run Networking Tests with BSIM
-        if: steps.check-networking-files.outputs.any_modified == 'true' || steps.check-common-files.outputs.any_modified == 'true'
+        if: matrix.shard == 1 && (steps.check-networking-files.outputs.any_modified == 'true' || steps.check-common-files.outputs.any_modified == 'true')
         run: |
           tests/bsim/ci.net.sh
 
       - name: Run UART Tests with BSIM
-        if: steps.check-uart-files.outputs.any_modified == 'true' || steps.check-common-files.outputs.any_modified == 'true'
+        if: matrix.shard == 1 && (steps.check-uart-files.outputs.any_modified == 'true' || steps.check-common-files.outputs.any_modified == 'true')
         run: |
           tests/bsim/ci.uart.sh
 
-      - name: Merge Test Results
-        if: always()
-        run: |
-          junitparser merge --glob "./bsim_*/*bsim_results.*.xml" "./twister-out*/twister.xml" junit.xml
-          junit2html junit.xml junit.html
-
       - name: Upload Unit Test Results in HTML
         if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bsim-results-${{ matrix.shard }}
+          if-no-files-found: ignore
+          path: |
+            twister-out*/twister.xml
+            twister-out*/twister.json
+            twister-out*/twister.log
+            bsim_*/*bsim_results.*.xml
+
+  merge-results:
+    if: always()
+    needs: bsim-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container:
+      image: ghcr.nju.edu.cn/zephyrproject-rtos/ci:v0.29.4
+      options: '--entrypoint /bin/bash'
+    steps:
+      - name: Apply container owner mismatch workaround
+        run: git config --global --add safe.directory ${GITHUB_WORKSPACE}
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Python packages
+        run: pip install -r scripts/requirements-actions.txt --require-hashes
+      - name: Download shard results
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: bsim-results-*
+          path: shard-results
+      - name: Merge test reports
+        run: |
+          python scripts/ci/merge_junit.py junit.xml 'shard-results/bsim-results-*/*bsim_*/*bsim_results.*.xml' 'shard-results/bsim-results-*/twister-out*/twister.xml'
+          junit2html junit.xml junit.html
+      - name: Upload Unit Test Results in HTML
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: HTML Unit Test Results
@@ -171,10 +234,10 @@ jobs:
           path: |
             junit.html
             junit.xml
-            twister-out*/twister.xml
-            twister-out*/twister.json
-            twister-out*/twister.log
-            bsim_*/*bsim_results.*.xml
+            shard-results/**/twister-out*/twister.xml
+            shard-results/**/twister-out*/twister.json
+            shard-results/**/twister-out*/twister.log
+            shard-results/**/*bsim_results.*.xml
 
       # workflow_run uses the default-branch publisher until this PR merges.
       - name: Upload Event Details
