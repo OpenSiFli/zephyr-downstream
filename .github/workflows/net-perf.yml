@@ -77,7 +77,6 @@ jobs:
         with:
           base-ref: ${{ github.base_ref }}
           group-filter: '+ci'
-          run-checks: 'true'
 
       - name: Install Python packages
         run: |
